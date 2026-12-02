@@ -1,0 +1,17 @@
+CREATE SCHEMA lab;
+CREATE TABLE lab.customers(id integer PRIMARY KEY, name text NOT NULL, city text NOT NULL);
+CREATE TABLE lab.products(id integer PRIMARY KEY, name text NOT NULL, category text NOT NULL);
+CREATE TABLE lab.orders(id integer PRIMARY KEY, customer_id integer NOT NULL REFERENCES lab.customers(id), order_date date NOT NULL, status text NOT NULL CHECK (status IN ('completed','cancelled')));
+CREATE TABLE lab.order_items(id integer PRIMARY KEY, order_id integer NOT NULL REFERENCES lab.orders(id), product_id integer NOT NULL REFERENCES lab.products(id), quantity integer NOT NULL CHECK (quantity>0), net_amount numeric(12,2) NOT NULL);
+INSERT INTO lab.customers VALUES (1,'Ada','Trabzon'),(2,'Deniz','Ankara'),(3,'Ece','Trabzon');
+INSERT INTO lab.products VALUES (1,'Klavye','Elektronik'),(2,'Kalem','Kırtasiye'),(3,'Ekran','Elektronik');
+INSERT INTO lab.orders VALUES (1,1,'2026-11-03','completed'),(2,2,'2026-11-04','completed'),(3,1,'2026-11-05','cancelled'),(4,3,'2026-12-01','completed');
+INSERT INTO lab.order_items VALUES (1,1,1,2,1000),(2,1,2,3,150),(3,2,3,1,2000),(4,3,3,3,6000),(5,4,2,5,250);
+CREATE ROLE lab_reader LOGIN PASSWORD 'lab_reader_local' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+REVOKE TEMP ON DATABASE sqldene FROM PUBLIC;
+GRANT CONNECT ON DATABASE sqldene TO lab_reader;
+GRANT USAGE ON SCHEMA lab TO lab_reader;
+GRANT SELECT ON ALL TABLES IN SCHEMA lab TO lab_reader;
+ALTER ROLE lab_reader SET default_transaction_read_only = on;
+ALTER ROLE lab_reader SET statement_timeout = '5s';

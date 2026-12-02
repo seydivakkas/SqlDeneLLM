@@ -1,0 +1,5 @@
+[
+  {"id":"E01","question":"Kasım 2026'da müşteri başına ciro ne kadar?","sql":"SELECT c.name, SUM(i.net_amount) AS ciro FROM lab.customers c JOIN lab.orders o ON c.id=o.customer_id JOIN lab.order_items i ON o.id=i.order_id WHERE o.status='completed' AND o.order_date >= '2026-11-01' AND o.order_date < '2026-12-01' GROUP BY c.id,c.name ORDER BY c.name"},
+  {"id":"E02","question":"Trabzon'daki müşterilerin isimleri neler?","sql":"SELECT name FROM lab.customers WHERE city='Trabzon' ORDER BY name"},
+  {"id":"E03","question":"Kasım 2026 boyunca toplam kaç ürün satıldı?","sql":"SELECT SUM(i.quantity) FROM lab.order_items i JOIN lab.orders o ON o.id=i.order_id WHERE o.status='completed' AND o.order_date >= '2026-11-01' AND o.order_date < '2026-12-01'"}
+]

@@ -1,0 +1,20 @@
+{
+  "tables": {
+    "customers": {"description":"müşteri alıcı kişi firma şehir il", "columns":{"id":"müşteri kimliği", "name":"müşteri adı", "city":"şehir il"}},
+    "products": {"description":"ürün mal kategori stok kalem", "columns":{"id":"ürün kimliği", "name":"ürün adı", "category":"kategori"}},
+    "orders": {"description":"sipariş satış işlem tarih iptal tamamlandı", "columns":{"id":"sipariş kimliği", "customer_id":"müşteri kimliği", "order_date":"sipariş tarihi", "status":"durum completed cancelled"}},
+    "order_items": {"description":"sipariş kalemi ciro hasılat gelir net satış tutarı ürün adet miktar", "columns":{"id":"kalem kimliği", "order_id":"sipariş kimliği", "product_id":"ürün kimliği", "quantity":"satılan adet miktar", "net_amount":"net satış tutarı ciro gelir"}}
+  },
+  "edges":[["orders","customer_id","customers","id"],["order_items","order_id","orders","id"],["order_items","product_id","products","id"]],
+  "rules":[
+    {"id":"BR01","question":"Ciro hasılat net satış gelir nasıl hesaplanır?","answer":"SUM(order_items.net_amount); yalnızca orders.status = 'completed'."},
+    {"id":"BR02","question":"Satılan ürün adet miktarı nasıl hesaplanır?","answer":"SUM(order_items.quantity); yalnızca orders.status = 'completed'."},
+    {"id":"BR03","question":"Aktif müşteri tanımı nedir?","answer":"Son 90 günde en az bir tamamlanmış siparişi olan benzersiz müşteri."},
+    {"id":"BR04","question":"İptal edilen siparişler satışa dahil mi?","answer":"Hayır; satış ve ciro için yalnızca completed durumundaki siparişler dahil edilir."}
+  ],
+  "examples":[
+    {"id":"FS01","question":"Şehirlere göre müşteri sayısı","sql":"SELECT city, COUNT(*) AS adet FROM lab.customers GROUP BY city ORDER BY city"},
+    {"id":"FS02","question":"Ürün kategorisine göre toplam satılan adet","sql":"SELECT p.category, SUM(i.quantity) AS adet FROM lab.products p JOIN lab.order_items i ON p.id=i.product_id JOIN lab.orders o ON o.id=i.order_id WHERE o.status='completed' GROUP BY p.category ORDER BY p.category"},
+    {"id":"FS03","question":"Toplam net satış gelirini göster","sql":"SELECT SUM(i.net_amount) AS ciro FROM lab.order_items i JOIN lab.orders o ON o.id=i.order_id WHERE o.status='completed'"}
+  ]
+}
