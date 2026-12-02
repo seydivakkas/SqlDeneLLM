@@ -1,0 +1,31 @@
+employee_id,full_name,department_id,role_title,salary,hire_date,is_active
+1,Ahmet Yılmaz,1,Yazılım Mühendisi,91000.0,2026-09-21,True
+2,Ayşe Çelik,2,Dijital Pazarlama Uzmanı,63500.0,2026-10-18,True
+3,Mehmet Öztürk,3,Muhasebe Uzmanı,88000.0,2026-08-25,True
+4,Fatma Kurt,4,Eğitim Koordinatörü,70000.0,2023-01-20,True
+5,Emre Demir,5,Operasyon Uzmanı,55500.0,2024-02-15,True
+6,Zeynep Aydın,1,Yazılım Mühendisi,107500.0,2025-11-11,True
+7,Burak Koç,2,Dijital Pazarlama Uzmanı,71000.0,2024-06-12,False
+8,Elif Kaya,3,Muhasebe Uzmanı,95500.0,2026-11-03,True
+9,Can Şahin,4,Eğitim Koordinatörü,64000.0,2022-09-18,True
+10,Selin Arslan,5,Lojistik Planlamacı,64500.0,2025-03-21,True
+11,Ahmet Yılmaz,1,Veri Bilimci,109000.0,2026-05-01,True
+12,Ayşe Çelik,2,İçerik Stratejisti,69500.0,2024-08-14,True
+13,Mehmet Öztürk,3,Finans Analisti,79000.0,2026-09-16,True
+14,Fatma Kurt,4,İK Uzmanı,68500.0,2026-10-16,False
+15,Emre Demir,5,Lojistik Planlamacı,75000.0,2024-07-19,True
+16,Zeynep Aydın,1,Kıdemli Mühendis,100000.0,2026-01-19,True
+17,Burak Koç,2,Dijital Pazarlama Uzmanı,89000.0,2023-01-23,True
+18,Elif Kaya,3,Bütçe Yöneticisi,92500.0,2022-10-14,True
+19,Can Şahin,4,İşe Alım Uzmanı,55000.0,2025-04-28,True
+20,Selin Arslan,5,Operasyon Uzmanı,81000.0,2025-11-16,True
+21,Ahmet Yılmaz,1,Veri Bilimci,101500.0,2024-09-13,False
+22,Ayşe Çelik,2,İçerik Stratejisti,66500.0,2026-11-17,True
+23,Mehmet Öztürk,3,Bütçe Yöneticisi,83500.0,2025-07-07,True
+24,Fatma Kurt,4,İşe Alım Uzmanı,61000.0,2022-01-05,True
+25,Emre Demir,5,Süreç Yöneticisi,79500.0,2025-09-16,True
+26,Zeynep Aydın,1,Kıdemli Mühendis,85000.0,2024-08-15,True
+27,Burak Koç,2,İçerik Stratejisti,89000.0,2025-07-18,True
+28,Elif Kaya,3,Bütçe Yöneticisi,62500.0,2024-06-15,False
+29,Can Şahin,4,İK Uzmanı,70000.0,2026-05-15,True
+30,Selin Arslan,5,Operasyon Uzmanı,70500.0,2025-02-21,True

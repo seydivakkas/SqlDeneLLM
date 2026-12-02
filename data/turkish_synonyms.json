@@ -1,0 +1,1002 @@
+[
+  {
+    "phrase": "ciro",
+    "target": "order_items.net_amount",
+    "type": "metric"
+  },
+  {
+    "phrase": "hasılat",
+    "target": "order_items.net_amount",
+    "type": "metric"
+  },
+  {
+    "phrase": "toplam ciro",
+    "target": "SUM(order_items.net_amount)",
+    "type": "metric"
+  },
+  {
+    "phrase": "net satış geliri",
+    "target": "order_items.net_amount",
+    "type": "metric"
+  },
+  {
+    "phrase": "net tutar",
+    "target": "order_items.net_amount",
+    "type": "column"
+  },
+  {
+    "phrase": "satış geliri",
+    "target": "order_items.net_amount",
+    "type": "metric"
+  },
+  {
+    "phrase": "satış tutarı",
+    "target": "order_items.net_amount",
+    "type": "metric"
+  },
+  {
+    "phrase": "gelir",
+    "target": "order_items.net_amount",
+    "type": "metric"
+  },
+  {
+    "phrase": "kazanç",
+    "target": "order_items.net_amount",
+    "type": "metric"
+  },
+  {
+    "phrase": "harcama",
+    "target": "order_items.net_amount",
+    "type": "metric"
+  },
+  {
+    "phrase": "toplam satış",
+    "target": "SUM(order_items.net_amount)",
+    "type": "metric"
+  },
+  {
+    "phrase": "brüt kâr",
+    "target": "order_items.net_amount - order_items.quantity * products.unit_cost",
+    "type": "metric"
+  },
+  {
+    "phrase": "brut kar",
+    "target": "order_items.net_amount - order_items.quantity * products.unit_cost",
+    "type": "metric"
+  },
+  {
+    "phrase": "kâr",
+    "target": "order_items.net_amount - order_items.quantity * products.unit_cost",
+    "type": "metric"
+  },
+  {
+    "phrase": "kar",
+    "target": "order_items.net_amount - order_items.quantity * products.unit_cost",
+    "type": "metric"
+  },
+  {
+    "phrase": "kârlılık",
+    "target": "order_items.net_amount - order_items.quantity * products.unit_cost",
+    "type": "metric"
+  },
+  {
+    "phrase": "maliyet",
+    "target": "products.unit_cost",
+    "type": "column"
+  },
+  {
+    "phrase": "birim maliyet",
+    "target": "products.unit_cost",
+    "type": "column"
+  },
+  {
+    "phrase": "ürün maliyeti",
+    "target": "products.unit_cost",
+    "type": "column"
+  },
+  {
+    "phrase": "toplam maliyet",
+    "target": "SUM(order_items.quantity * products.unit_cost)",
+    "type": "metric"
+  },
+  {
+    "phrase": "adet",
+    "target": "order_items.quantity",
+    "type": "column"
+  },
+  {
+    "phrase": "miktar",
+    "target": "order_items.quantity",
+    "type": "column"
+  },
+  {
+    "phrase": "satış adedi",
+    "target": "SUM(order_items.quantity)",
+    "type": "metric"
+  },
+  {
+    "phrase": "satılan adet",
+    "target": "SUM(order_items.quantity)",
+    "type": "metric"
+  },
+  {
+    "phrase": "toplam adet",
+    "target": "SUM(order_items.quantity)",
+    "type": "metric"
+  },
+  {
+    "phrase": "sipariş",
+    "target": "orders",
+    "type": "table"
+  },
+  {
+    "phrase": "siparişler",
+    "target": "orders",
+    "type": "table"
+  },
+  {
+    "phrase": "sipariş sayısı",
+    "target": "COUNT(DISTINCT orders.order_id)",
+    "type": "metric"
+  },
+  {
+    "phrase": "satış sayısı",
+    "target": "COUNT(DISTINCT orders.order_id)",
+    "type": "metric"
+  },
+  {
+    "phrase": "sipariş tarihi",
+    "target": "orders.order_date",
+    "type": "column"
+  },
+  {
+    "phrase": "tarih",
+    "target": "orders.order_date",
+    "type": "column"
+  },
+  {
+    "phrase": "dönem",
+    "target": "orders.order_date",
+    "type": "column"
+  },
+  {
+    "phrase": "ay",
+    "target": "TO_CHAR(orders.order_date, 'YYYY-MM')",
+    "type": "expression"
+  },
+  {
+    "phrase": "aylık",
+    "target": "TO_CHAR(orders.order_date, 'YYYY-MM')",
+    "type": "expression"
+  },
+  {
+    "phrase": "trend",
+    "target": "TO_CHAR(orders.order_date, 'YYYY-MM')",
+    "type": "expression"
+  },
+  {
+    "phrase": "zaman serisi",
+    "target": "orders.order_date",
+    "type": "column"
+  },
+  {
+    "phrase": "durum",
+    "target": "orders.status",
+    "type": "column"
+  },
+  {
+    "phrase": "sipariş durumu",
+    "target": "orders.status",
+    "type": "column"
+  },
+  {
+    "phrase": "tamamlanan",
+    "target": "orders.status = 'completed'",
+    "type": "filter"
+  },
+  {
+    "phrase": "tamamlandı",
+    "target": "orders.status = 'completed'",
+    "type": "filter"
+  },
+  {
+    "phrase": "onaylı sipariş",
+    "target": "orders.status = 'completed'",
+    "type": "filter"
+  },
+  {
+    "phrase": "gerçekleşen satış",
+    "target": "orders.status = 'completed'",
+    "type": "filter"
+  },
+  {
+    "phrase": "iptal",
+    "target": "orders.status = 'cancelled'",
+    "type": "filter"
+  },
+  {
+    "phrase": "iptal edilen",
+    "target": "orders.status = 'cancelled'",
+    "type": "filter"
+  },
+  {
+    "phrase": "iptal sipariş",
+    "target": "orders.status = 'cancelled'",
+    "type": "filter"
+  },
+  {
+    "phrase": "iade",
+    "target": "orders.status = 'returned'",
+    "type": "filter"
+  },
+  {
+    "phrase": "iade edilen",
+    "target": "orders.status = 'returned'",
+    "type": "filter"
+  },
+  {
+    "phrase": "müşteri",
+    "target": "customers",
+    "type": "table"
+  },
+  {
+    "phrase": "müşteriler",
+    "target": "customers",
+    "type": "table"
+  },
+  {
+    "phrase": "cari",
+    "target": "customers",
+    "type": "table"
+  },
+  {
+    "phrase": "alıcı",
+    "target": "customers",
+    "type": "table"
+  },
+  {
+    "phrase": "müşteri adı",
+    "target": "customers.customer_name",
+    "type": "column"
+  },
+  {
+    "phrase": "müşteri ismi",
+    "target": "customers.customer_name",
+    "type": "column"
+  },
+  {
+    "phrase": "cari adı",
+    "target": "customers.customer_name",
+    "type": "column"
+  },
+  {
+    "phrase": "müşteri numarası",
+    "target": "customers.customer_id",
+    "type": "column"
+  },
+  {
+    "phrase": "cari no",
+    "target": "customers.customer_id",
+    "type": "column"
+  },
+  {
+    "phrase": "şehir",
+    "target": "customers.city",
+    "type": "column"
+  },
+  {
+    "phrase": "il",
+    "target": "customers.city",
+    "type": "column"
+  },
+  {
+    "phrase": "lokasyon",
+    "target": "customers.city",
+    "type": "column"
+  },
+  {
+    "phrase": "bölge",
+    "target": "customers.city",
+    "type": "column"
+  },
+  {
+    "phrase": "ürün",
+    "target": "products",
+    "type": "table"
+  },
+  {
+    "phrase": "ürünler",
+    "target": "products",
+    "type": "table"
+  },
+  {
+    "phrase": "malzeme",
+    "target": "products",
+    "type": "table"
+  },
+  {
+    "phrase": "ürün adı",
+    "target": "products.product_name",
+    "type": "column"
+  },
+  {
+    "phrase": "ürün ismi",
+    "target": "products.product_name",
+    "type": "column"
+  },
+  {
+    "phrase": "ürün kodu",
+    "target": "products.product_id",
+    "type": "column"
+  },
+  {
+    "phrase": "sipariş kalemi",
+    "target": "order_items",
+    "type": "table"
+  },
+  {
+    "phrase": "sipariş kalemleri",
+    "target": "order_items",
+    "type": "table"
+  },
+  {
+    "phrase": "satır kalemi",
+    "target": "order_items",
+    "type": "table"
+  },
+  {
+    "phrase": "sepet",
+    "target": "order_items",
+    "type": "table"
+  },
+  {
+    "phrase": "ortalama sipariş değeri",
+    "target": "SUM(order_items.net_amount) / COUNT(DISTINCT orders.order_id)",
+    "type": "metric"
+  },
+  {
+    "phrase": "ortalama ciro",
+    "target": "AVG(order_items.net_amount)",
+    "type": "metric"
+  },
+  {
+    "phrase": "sepet ortalaması",
+    "target": "SUM(order_items.net_amount) / COUNT(DISTINCT orders.order_id)",
+    "type": "metric"
+  },
+  {
+    "phrase": "aktif müşteri",
+    "target": "COUNT(DISTINCT orders.customer_id)",
+    "type": "metric"
+  },
+  {
+    "phrase": "en çok",
+    "target": "ORDER BY ... DESC LIMIT",
+    "type": "clause"
+  },
+  {
+    "phrase": "en yüksek",
+    "target": "ORDER BY ... DESC LIMIT",
+    "type": "clause"
+  },
+  {
+    "phrase": "en fazla",
+    "target": "ORDER BY ... DESC LIMIT",
+    "type": "clause"
+  },
+  {
+    "phrase": "ilk 3",
+    "target": "LIMIT 3",
+    "type": "clause"
+  },
+  {
+    "phrase": "ilk 5",
+    "target": "LIMIT 5",
+    "type": "clause"
+  },
+  {
+    "phrase": "ilk 10",
+    "target": "LIMIT 10",
+    "type": "clause"
+  },
+  {
+    "phrase": "azalan sırada",
+    "target": "ORDER BY ... DESC",
+    "type": "clause"
+  },
+  {
+    "phrase": "artan sırada",
+    "target": "ORDER BY ... ASC",
+    "type": "clause"
+  },
+  {
+    "phrase": "sıra numarası",
+    "target": "ROW_NUMBER() OVER",
+    "type": "expression"
+  },
+  {
+    "phrase": "sıralama",
+    "target": "ROW_NUMBER() OVER",
+    "type": "expression"
+  },
+  {
+    "phrase": "trabzon",
+    "target": "customers.city = 'Trabzon'",
+    "type": "value"
+  },
+  {
+    "phrase": "trabzon şehri",
+    "target": "customers.city = 'Trabzon'",
+    "type": "value"
+  },
+  {
+    "phrase": "gaziantep",
+    "target": "customers.city = 'Gaziantep'",
+    "type": "value"
+  },
+  {
+    "phrase": "gaziantep şehri",
+    "target": "customers.city = 'Gaziantep'",
+    "type": "value"
+  },
+  {
+    "phrase": "i̇stanbul",
+    "target": "customers.city = 'İstanbul'",
+    "type": "value"
+  },
+  {
+    "phrase": "i̇stanbul şehri",
+    "target": "customers.city = 'İstanbul'",
+    "type": "value"
+  },
+  {
+    "phrase": "ankara",
+    "target": "customers.city = 'Ankara'",
+    "type": "value"
+  },
+  {
+    "phrase": "ankara şehri",
+    "target": "customers.city = 'Ankara'",
+    "type": "value"
+  },
+  {
+    "phrase": "i̇zmir",
+    "target": "customers.city = 'İzmir'",
+    "type": "value"
+  },
+  {
+    "phrase": "i̇zmir şehri",
+    "target": "customers.city = 'İzmir'",
+    "type": "value"
+  },
+  {
+    "phrase": "bursa",
+    "target": "customers.city = 'Bursa'",
+    "type": "value"
+  },
+  {
+    "phrase": "bursa şehri",
+    "target": "customers.city = 'Bursa'",
+    "type": "value"
+  },
+  {
+    "phrase": "samsun",
+    "target": "customers.city = 'Samsun'",
+    "type": "value"
+  },
+  {
+    "phrase": "samsun şehri",
+    "target": "customers.city = 'Samsun'",
+    "type": "value"
+  },
+  {
+    "phrase": "erzurum",
+    "target": "customers.city = 'Erzurum'",
+    "type": "value"
+  },
+  {
+    "phrase": "erzurum şehri",
+    "target": "customers.city = 'Erzurum'",
+    "type": "value"
+  },
+  {
+    "phrase": "antalya",
+    "target": "customers.city = 'Antalya'",
+    "type": "value"
+  },
+  {
+    "phrase": "antalya şehri",
+    "target": "customers.city = 'Antalya'",
+    "type": "value"
+  },
+  {
+    "phrase": "laptop",
+    "target": "products.product_name = 'Laptop'",
+    "type": "value"
+  },
+  {
+    "phrase": "laptop ürünü",
+    "target": "products.product_name = 'Laptop'",
+    "type": "value"
+  },
+  {
+    "phrase": "monitör",
+    "target": "products.product_name = 'Monitör'",
+    "type": "value"
+  },
+  {
+    "phrase": "monitör ürünü",
+    "target": "products.product_name = 'Monitör'",
+    "type": "value"
+  },
+  {
+    "phrase": "klavye",
+    "target": "products.product_name = 'Klavye'",
+    "type": "value"
+  },
+  {
+    "phrase": "klavye ürünü",
+    "target": "products.product_name = 'Klavye'",
+    "type": "value"
+  },
+  {
+    "phrase": "fare",
+    "target": "products.product_name = 'Fare'",
+    "type": "value"
+  },
+  {
+    "phrase": "fare ürünü",
+    "target": "products.product_name = 'Fare'",
+    "type": "value"
+  },
+  {
+    "phrase": "kulaklık",
+    "target": "products.product_name = 'Kulaklık'",
+    "type": "value"
+  },
+  {
+    "phrase": "kulaklık ürünü",
+    "target": "products.product_name = 'Kulaklık'",
+    "type": "value"
+  },
+  {
+    "phrase": "tablet",
+    "target": "products.product_name = 'Tablet'",
+    "type": "value"
+  },
+  {
+    "phrase": "tablet ürünü",
+    "target": "products.product_name = 'Tablet'",
+    "type": "value"
+  },
+  {
+    "phrase": "yazıcı",
+    "target": "products.product_name = 'Yazıcı'",
+    "type": "value"
+  },
+  {
+    "phrase": "yazıcı ürünü",
+    "target": "products.product_name = 'Yazıcı'",
+    "type": "value"
+  },
+  {
+    "phrase": "disk",
+    "target": "products.product_name = 'Disk'",
+    "type": "value"
+  },
+  {
+    "phrase": "disk ürünü",
+    "target": "products.product_name = 'Disk'",
+    "type": "value"
+  },
+  {
+    "phrase": "ocak",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 1",
+    "type": "date"
+  },
+  {
+    "phrase": "ocak ayı",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 1",
+    "type": "date"
+  },
+  {
+    "phrase": "ocak 2026",
+    "target": "TO_CHAR(orders.order_date, 'YYYY-MM') = '2026-01'",
+    "type": "date"
+  },
+  {
+    "phrase": "şubat",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 2",
+    "type": "date"
+  },
+  {
+    "phrase": "şubat ayı",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 2",
+    "type": "date"
+  },
+  {
+    "phrase": "şubat 2026",
+    "target": "TO_CHAR(orders.order_date, 'YYYY-MM') = '2026-02'",
+    "type": "date"
+  },
+  {
+    "phrase": "mart",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 3",
+    "type": "date"
+  },
+  {
+    "phrase": "mart ayı",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 3",
+    "type": "date"
+  },
+  {
+    "phrase": "mart 2026",
+    "target": "TO_CHAR(orders.order_date, 'YYYY-MM') = '2026-03'",
+    "type": "date"
+  },
+  {
+    "phrase": "nisan",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 4",
+    "type": "date"
+  },
+  {
+    "phrase": "nisan ayı",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 4",
+    "type": "date"
+  },
+  {
+    "phrase": "nisan 2026",
+    "target": "TO_CHAR(orders.order_date, 'YYYY-MM') = '2026-04'",
+    "type": "date"
+  },
+  {
+    "phrase": "mayıs",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 5",
+    "type": "date"
+  },
+  {
+    "phrase": "mayıs ayı",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 5",
+    "type": "date"
+  },
+  {
+    "phrase": "mayıs 2026",
+    "target": "TO_CHAR(orders.order_date, 'YYYY-MM') = '2026-05'",
+    "type": "date"
+  },
+  {
+    "phrase": "haziran",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 6",
+    "type": "date"
+  },
+  {
+    "phrase": "haziran ayı",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 6",
+    "type": "date"
+  },
+  {
+    "phrase": "haziran 2026",
+    "target": "TO_CHAR(orders.order_date, 'YYYY-MM') = '2026-06'",
+    "type": "date"
+  },
+  {
+    "phrase": "temmuz",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 7",
+    "type": "date"
+  },
+  {
+    "phrase": "temmuz ayı",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 7",
+    "type": "date"
+  },
+  {
+    "phrase": "temmuz 2026",
+    "target": "TO_CHAR(orders.order_date, 'YYYY-MM') = '2026-07'",
+    "type": "date"
+  },
+  {
+    "phrase": "ağustos",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 8",
+    "type": "date"
+  },
+  {
+    "phrase": "ağustos ayı",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 8",
+    "type": "date"
+  },
+  {
+    "phrase": "ağustos 2026",
+    "target": "TO_CHAR(orders.order_date, 'YYYY-MM') = '2026-08'",
+    "type": "date"
+  },
+  {
+    "phrase": "eylül",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 9",
+    "type": "date"
+  },
+  {
+    "phrase": "eylül ayı",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 9",
+    "type": "date"
+  },
+  {
+    "phrase": "eylül 2026",
+    "target": "TO_CHAR(orders.order_date, 'YYYY-MM') = '2026-09'",
+    "type": "date"
+  },
+  {
+    "phrase": "ekim",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 10",
+    "type": "date"
+  },
+  {
+    "phrase": "ekim ayı",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 10",
+    "type": "date"
+  },
+  {
+    "phrase": "ekim 2026",
+    "target": "TO_CHAR(orders.order_date, 'YYYY-MM') = '2026-10'",
+    "type": "date"
+  },
+  {
+    "phrase": "kasım",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 11",
+    "type": "date"
+  },
+  {
+    "phrase": "kasım ayı",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 11",
+    "type": "date"
+  },
+  {
+    "phrase": "kasım 2026",
+    "target": "TO_CHAR(orders.order_date, 'YYYY-MM') = '2026-11'",
+    "type": "date"
+  },
+  {
+    "phrase": "aralık",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 12",
+    "type": "date"
+  },
+  {
+    "phrase": "aralık ayı",
+    "target": "EXTRACT(MONTH FROM orders.order_date) = 12",
+    "type": "date"
+  },
+  {
+    "phrase": "aralık 2026",
+    "target": "TO_CHAR(orders.order_date, 'YYYY-MM') = '2026-12'",
+    "type": "date"
+  },
+  {
+    "phrase": "net satış",
+    "target": "order_items.net_amount",
+    "type": "metric"
+  },
+  {
+    "phrase": "toplam hasılat",
+    "target": "SUM(order_items.net_amount)",
+    "type": "metric"
+  },
+  {
+    "phrase": "brüt kazanç",
+    "target": "order_items.net_amount - order_items.quantity * products.unit_cost",
+    "type": "metric"
+  },
+  {
+    "phrase": "kâr marjı",
+    "target": "ROUND(100.0 * SUM(net_amount - quantity * unit_cost) / NULLIF(SUM(net_amount), 0), 2)",
+    "type": "metric"
+  },
+  {
+    "phrase": "satış performansı",
+    "target": "SUM(order_items.net_amount)",
+    "type": "metric"
+  },
+  {
+    "phrase": "satış hacmi",
+    "target": "SUM(order_items.quantity)",
+    "type": "metric"
+  },
+  {
+    "phrase": "müşteri bazında",
+    "target": "GROUP BY customers.customer_name",
+    "type": "clause"
+  },
+  {
+    "phrase": "şehir bazında",
+    "target": "GROUP BY customers.city",
+    "type": "clause"
+  },
+  {
+    "phrase": "ürün bazında",
+    "target": "GROUP BY products.product_name",
+    "type": "clause"
+  },
+  {
+    "phrase": "ay bazında",
+    "target": "GROUP BY TO_CHAR(orders.order_date, 'YYYY-MM')",
+    "type": "clause"
+  },
+  {
+    "phrase": "günlük satış",
+    "target": "GROUP BY orders.order_date",
+    "type": "clause"
+  },
+  {
+    "phrase": "en düşük",
+    "target": "ORDER BY ... ASC LIMIT",
+    "type": "clause"
+  },
+  {
+    "phrase": "en az",
+    "target": "ORDER BY ... ASC LIMIT",
+    "type": "clause"
+  },
+  {
+    "phrase": "tekrarlayan müşteri",
+    "target": "HAVING COUNT(DISTINCT orders.order_id) > 1",
+    "type": "clause"
+  },
+  {
+    "phrase": "sadık müşteri",
+    "target": "HAVING COUNT(DISTINCT orders.order_id) > 1",
+    "type": "clause"
+  },
+  {
+    "phrase": "iptal oranı",
+    "target": "orders.status = 'cancelled'",
+    "type": "metric"
+  },
+  {
+    "phrase": "iade oranı",
+    "target": "orders.status = 'returned'",
+    "type": "metric"
+  },
+  {
+    "phrase": "başarılı sipariş",
+    "target": "orders.status = 'completed'",
+    "type": "filter"
+  },
+  {
+    "phrase": "kesinleşen satış",
+    "target": "orders.status = 'completed'",
+    "type": "filter"
+  },
+  {
+    "phrase": "tahsil edilen",
+    "target": "orders.status = 'completed'",
+    "type": "filter"
+  },
+  {
+    "phrase": "vazgeçilen sipariş",
+    "target": "orders.status = 'cancelled'",
+    "type": "filter"
+  },
+  {
+    "phrase": "geri dönen sipariş",
+    "target": "orders.status = 'returned'",
+    "type": "filter"
+  },
+  {
+    "phrase": "kalem tutarı",
+    "target": "order_items.net_amount",
+    "type": "column"
+  },
+  {
+    "phrase": "fatura tutarı",
+    "target": "order_items.net_amount",
+    "type": "column"
+  },
+  {
+    "phrase": "ürün adedi",
+    "target": "order_items.quantity",
+    "type": "column"
+  },
+  {
+    "phrase": "birim satış fiyatı",
+    "target": "order_items.net_amount / NULLIF(order_items.quantity, 0)",
+    "type": "expression"
+  },
+  {
+    "phrase": "stok maliyeti",
+    "target": "products.unit_cost",
+    "type": "column"
+  },
+  {
+    "phrase": "alış maliyeti",
+    "target": "products.unit_cost",
+    "type": "column"
+  },
+  {
+    "phrase": "müşteri listesi",
+    "target": "customers.customer_name",
+    "type": "column"
+  },
+  {
+    "phrase": "ürün listesi",
+    "target": "products.product_name",
+    "type": "column"
+  },
+  {
+    "phrase": "şehir listesi",
+    "target": "customers.city",
+    "type": "column"
+  },
+  {
+    "phrase": "sipariş listesi",
+    "target": "orders.order_id",
+    "type": "column"
+  },
+  {
+    "phrase": "en iyi müşteri",
+    "target": "customers.customer_name",
+    "type": "metric"
+  },
+  {
+    "phrase": "en kârlı ürün",
+    "target": "products.product_name",
+    "type": "metric"
+  },
+  {
+    "phrase": "en kârlı şehir",
+    "target": "customers.city",
+    "type": "metric"
+  },
+  {
+    "phrase": "ortalama adet",
+    "target": "AVG(order_items.quantity)",
+    "type": "metric"
+  },
+  {
+    "phrase": "toplam kalem",
+    "target": "COUNT(order_items.item_id)",
+    "type": "metric"
+  },
+  {
+    "phrase": "kalem sayısı",
+    "target": "COUNT(order_items.item_id)",
+    "type": "metric"
+  },
+  {
+    "phrase": "benzersiz müşteri",
+    "target": "COUNT(DISTINCT orders.customer_id)",
+    "type": "metric"
+  },
+  {
+    "phrase": "tekil müşteri",
+    "target": "COUNT(DISTINCT orders.customer_id)",
+    "type": "metric"
+  },
+  {
+    "phrase": "2026 yılı",
+    "target": "EXTRACT(YEAR FROM orders.order_date) = 2026",
+    "type": "date"
+  },
+  {
+    "phrase": "ikinci çeyrek",
+    "target": "orders.order_date >= DATE '2026-04-01' AND orders.order_date < DATE '2026-07-01'",
+    "type": "date"
+  },
+  {
+    "phrase": "üçüncü çeyrek",
+    "target": "orders.order_date >= DATE '2026-07-01' AND orders.order_date < DATE '2026-10-01'",
+    "type": "date"
+  },
+  {
+    "phrase": "dördüncü çeyrek",
+    "target": "orders.order_date >= DATE '2026-10-01' AND orders.order_date < DATE '2027-01-01'",
+    "type": "date"
+  },
+  {
+    "phrase": "karşılaştırma",
+    "target": "GROUP BY",
+    "type": "clause"
+  },
+  {
+    "phrase": "dağılım",
+    "target": "GROUP BY",
+    "type": "clause"
+  }
+]

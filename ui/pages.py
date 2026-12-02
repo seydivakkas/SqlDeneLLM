@@ -1,0 +1,1176 @@
+"""TRSQL Studio — 16 Sayfalı Birleşik Streamlit Arayüzü."""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Callable
+
+import pandas as pd
+import streamlit as st
+
+from benchmark import cases, scenarios_100
+from sqldene import feedback, fk_graph, knowledge, management, profiles, rag, router, rule_linter, runtime, temporal
+from sqldene.ingestion import cleaner, discovery, knowledge_factory, loader, mapper, profiler
+from ui import evidence, theme
+
+PAGE_GROUPS: list[tuple[str, list[str]]] = [
+    ("GENEL", ["01 · Genel Bakış"]),
+    (
+        "VERİ HAZIRLAMA (L0–L1)",
+        [
+            "02 · Veri Kaynakları",
+            "03 · Dosya Keşfi",
+            "04 · Veri Önizleme",
+            "05 · Veri Temizleme",
+            "06 · Şema Eşleme",
+            "07 · Tablo İlişkileri",
+        ],
+    ),
+    (
+        "VERİ ZEKÂSI (L1–L5)",
+        [
+            "08 · PostgreSQL Veri Merkezi",
+            "09 · Knowledge Dataset Factory",
+            "10 · RAG Bilgi Merkezi",
+            "11 · MeMo ve Context Builder 2.0",
+        ],
+    ),
+    (
+        "SORGU VE ANALİZ (L6–L9)",
+        [
+            "12 · Türkçe Sorgu Laboratuvarı",
+            "13 · Sorgu Akışı (L0–L9)",
+            "14 · Analiz ve Raporlar",
+        ],
+    ),
+    (
+        "GELİŞTİRİCİ (L8–L9)",
+        [
+            "15 · Benchmark ve 100 Sorgu Test Lab",
+            "16 · Sistem Durumu",
+        ],
+    ),
+]
+
+
+def init_state() -> None:
+    """Oturum durumunu varsayılan değerlerle başlatır."""
+    defaults: dict[str, Any] = {
+        "page": "01 · Genel Bakış",
+        "active_schema": "lab",
+        "active_model": runtime.DEFAULT_MODEL,
+        "selected": False,
+        "scanned": False,
+        "cleaned": False,
+        "trim": True,
+        "mapped": False,
+        "related": False,
+        "imported": False,
+        "files": [],
+        "selected_file_idx": 0,
+        "question": "2026-04 döneminde ciroya göre ilk 3 müşteriyi göster.",
+        "mode": "E1",
+        "router_mode": "auto",
+        "rag_question": "2026-04 döneminde ciroya göre ilk 3 müşteriyi göster.",
+        "pending_sql": None,
+        "pending_ctx": None,
+        "pending_gate": None,
+        "last_result": None,
+        "last_sql": None,
+        "last_question": None,
+        "last_chart": "bar",
+        "demo_regression": None,
+        "query_history": [],
+        "favorites": [],
+        "sql_explanation": None,
+        "sql_editor_rev": 0,
+    }
+    for k, v in defaults.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
+
+
+def _progress_count() -> int:
+    flags = ["selected", "scanned", "cleaned", "mapped", "related", "imported"]
+    return sum(1 for f in flags if st.session_state.get(f))
+
+
+def _go(page_name: str) -> None:
+    """Sol menü widget'ıyla çakışmadan güvenli sayfa geçişi yapar."""
+    st.session_state.pending_page = page_name
+    st.rerun()
+
+
+def _page_header(code: str, title: str, subtitle: str) -> None:
+    st.markdown(f'<div class="trsql-eyebrow">TRSQL STUDIO / {code}</div>', unsafe_allow_html=True)
+    st.title(title)
+    st.caption(subtitle)
+
+
+def overview() -> None:
+    _page_header("01", "Genel Bakış", "Hızlı Türkçe Text-to-SQL sorgulama ve tüm sistem özeti.")
+
+    # Açılış sayfasında doğrudan görünen canlı Text-to-SQL alanı
+    with st.container(border=True):
+        st.subheader("💬 Hızlı Türkçe Soru → SQL")
+        quick_q = st.text_input(
+            "Veritabanına Türkçe sorunuzu yazın:",
+            value=st.session_state.question,
+            key="overview_quick_q",
+            placeholder="Örn: Şehirlere göre tamamlanan sipariş cirosunu azalan sırada göster.",
+        )
+        qb1, qb2 = st.columns([2, 1])
+        with qb1:
+            if st.button("SQL Üret ve Önizle (Qwen3.5-4B) →", type="primary", key="overview_go_sql"):
+                st.session_state.question = quick_q
+                st.session_state.auto_preview_trigger = True
+                _go("12 · Türkçe Sorgu Laboratuvarı")
+        with qb2:
+            if st.button("Tam Sorgu Laboratuvarına Git", key="overview_open_lab"):
+                st.session_state.question = quick_q
+                _go("12 · Türkçe Sorgu Laboratuvarı")
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Keşfedilen Dosya", len(st.session_state.files) if st.session_state.scanned else 0)
+    c2.metric("Hedef Tablo", 4 if st.session_state.imported else 0)
+    c3.metric("Sipariş Kalemi", len(runtime.DEMO_FIXTURE["order_items"]) if st.session_state.imported else 0)
+    c4.metric("Sorgu Sonucu", 1 if st.session_state.last_result else 0)
+
+    prog = _progress_count()
+    st.subheader("Veri Hazırlama İlerlemesi (L0–L1)")
+    st.progress(prog / 6.0, text=f"{prog} / 6 adım tamamlandı")
+
+    col_a, col_b = st.columns(2)
+    with col_a:
+        if st.button("Örnek Klasörle Başla", type="primary"):
+            _go("02 · Veri Kaynakları")
+    with col_b:
+        if st.button("Hazır Örnekle Hızlı Başlat (Q033)"):
+            st.session_state.files = discovery.sample_company_files()
+            for flag in ["selected", "scanned", "cleaned", "trim", "mapped", "related", "imported"]:
+                st.session_state[flag] = True
+            st.session_state.question = "2026-04 döneminde ciroya göre ilk 3 müşteriyi göster."
+            _go("12 · Türkçe Sorgu Laboratuvarı")
+
+    st.subheader("Sabit (FROZEN) Mimari Sözleşmesi")
+    st.table(pd.DataFrame([
+        {"Bileşen": "Üretken Model (LLM)", "Karar": "Qwen3.5-4B (Yerel Ollama, API anahtarı yok)"},
+        {"Bileşen": "Veritabanı", "Karar": "PostgreSQL 16 (lab şeması: 4 tablo, 15 sütun, 3 FK)"},
+        {"Bileşen": "RAG-01", "Karar": "Schema Linking (Türkçe ek kırpma + kavram eşleme)"},
+        {"Bileşen": "RAG-02", "Karar": "Hybrid Retrieval (BM25 + yerel E5 / Trigram + RRF)"},
+        {"Bileşen": "RAG-03", "Karar": "Foreign Key Graph (BFS JOIN yolu)"},
+        {"Bileşen": "RAG-04", "Karar": "Few-Shot Retrieval (60 SQL örneği)"},
+    ]))
+
+
+def data_sources() -> None:
+    _page_header("02", "Veri Kaynakları", "Herhangi bir CSV / Excel (.xlsx) / JSON veri setini doğrudan yeni PostgreSQL şemasına aktarın.")
+
+    with st.container(border=True):
+        st.subheader("📤 Kendi CSV / Excel Dosyalarını PostgreSQL'e Yükle")
+        target_schema = st.text_input("Hedef Yeni Şema Adı", value="ozel_veri", key="upload_schema_name")
+        uploaded = st.file_uploader(
+            "Bir veya daha fazla CSV, Excel (.xlsx) veya JSON dosyası seçin",
+            type=["csv", "tsv", "xlsx", "json"],
+            accept_multiple_files=True,
+        )
+        if uploaded and st.button("PostgreSQL'e Yeni Şema Olarak Aktar →", type="primary"):
+            try:
+                dfs: dict[str, pd.DataFrame] = {}
+                for uf in uploaded:
+                    tname, df = loader.parse_uploaded_file(uf.name, uf.getvalue())
+                    dfs[tname] = df
+                res = loader.load_dataframes_to_postgres(target_schema, dfs)
+                st.success(
+                    f"`{res['schema']}` şeması PostgreSQL'de oluşturuldu! "
+                    f"({len(res['tables'])} tablo, {len(res['foreign_keys'])} otomatik FK)"
+                )
+                st.session_state.pending_schema = res["schema"]
+                st.session_state.pending_sql = None
+                st.session_state.pending_ctx = None
+                st.session_state.question = f"{res['schema']} şemasındaki kayıt özetini göster."
+                _go("12 · Türkçe Sorgu Laboratuvarı")
+            except Exception as exc:
+                st.error(f"Yükleme hatası: {exc}")
+
+    with st.container(border=True):
+        st.subheader("🧪 Hazır Örnek İK Veri Seti Üret ve PostgreSQL'e Yükle (`hr_demo`)")
+        st.caption(
+            "Satış dışındaki bir alanı denemek için `sample_datasets/ik_demo/` altına gerçek "
+            "`departments.xlsx`, `employees.csv` ve `leaves.csv` dosyaları üretir ve PostgreSQL'de `hr_demo` şemasına aktarır."
+        )
+        if st.button("Örnek İK Veri Setini Üret, Yükle ve Sorgulamaya Geç →", type="primary", key="gen_load_hr"):
+            try:
+                hr = loader.generate_sample_hr_dataset(runtime.rag.ROOT_DIR / "sample_datasets" / "ik_demo")
+                res = loader.load_dataframes_to_postgres("hr_demo", hr["tables"])
+                st.success(
+                    f"`hr_demo` şeması hazır! Dosyalar: `{hr['dir']}` · "
+                    f"{len(res['tables'])} tablo, {len(res['foreign_keys'])} FK."
+                )
+                st.session_state.pending_schema = "hr_demo"
+                st.session_state.pending_sql = None
+                st.session_state.pending_ctx = None
+                st.session_state.question = "Departmanlara göre ortalama maaşı azalan sırada göster."
+                _go("12 · Türkçe Sorgu Laboratuvarı")
+            except Exception as exc:
+                st.error(f"İK veri seti yüklenemedi: {exc}")
+
+    st.divider()
+    st.subheader("Klasik L0 Örnek Klasör Akışı (`lab` Satış Veri Seti)")
+    folder_path = st.text_input("Yerel Klasör Yolu (opsiyonel)", placeholder=r"C:\Veriler\Sirket_Verileri")
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("Örnek Klasörü Seç (Şirket_Verileri/)"):
+            st.session_state.files = discovery.sample_company_files()
+            st.session_state.selected = True
+            st.session_state.scanned = False
+            st.success(f"{len(st.session_state.files)} örnek dosya seçildi.")
+    with c2:
+        if st.button("Yerel Klasörü Tara") and folder_path.strip():
+            found = discovery.discover_directory(folder_path.strip())
+            if found:
+                st.session_state.files = found
+                st.session_state.selected = True
+                st.session_state.scanned = True
+                st.success(f"{len(found)} dosya bulundu.")
+            else:
+                st.warning("Belirtilen klasörde desteklenen dosya bulunamadı.")
+
+    if st.session_state.selected:
+        if st.button("Dosyaları Keşfet →"):
+            st.session_state.scanned = True
+            _go("03 · Dosya Keşfi")
+
+
+def file_discovery() -> None:
+    _page_header("03", "Dosya Keşfi", "Klasördeki dosyaları, biçimleri ve satır sayılarını inceleyin.")
+    if not st.session_state.scanned:
+        st.warning("Önce '02 · Veri Kaynakları' ekranından örnek klasörü seçip tarayın.")
+        return
+    df = pd.DataFrame([
+        {"Dosya": f["path"], "Biçim": f["ext"], "Satır Sayısı": f["row_count"], "Sütun Sayısı": len(f["cols"])}
+        for f in st.session_state.files
+    ])
+    st.dataframe(df, width="stretch", hide_index=True)
+    if st.button("Veri Önizlemesine Geç →", type="primary"):
+        _go("04 · Veri Önizleme")
+
+
+def data_preview() -> None:
+    _page_header("04", "Veri Önizleme", "Kaynak sütunları, çıkarılan veri tiplerini ve örnek kayıtları inceleyin.")
+    if not st.session_state.scanned or not st.session_state.files:
+        st.warning("Önce dosya keşfini tamamlayın.")
+        return
+    names = [f["path"] for f in st.session_state.files]
+    idx = st.selectbox("Dosya Seçin", range(len(names)), format_func=lambda i: names[i])
+    st.session_state.selected_file_idx = idx
+    prof = profiler.profile_file(st.session_state.files[idx])
+    st.dataframe(pd.DataFrame(prof["preview_rows"], columns=prof["cols"]), width="stretch", hide_index=True)
+    st.subheader("Veri Profili")
+    st.dataframe(pd.DataFrame(prof["profiles"]), width="stretch", hide_index=True)
+    if st.button("Veri Temizlemeye Geç →", type="primary"):
+        _go("05 · Veri Temizleme")
+
+
+def data_cleaning() -> None:
+    _page_header("05", "Veri Temizleme", "Kaynak kayıtları ve iptal siparişleri silmeden güvenli dönüşümler uygulayın.")
+    if not st.session_state.scanned:
+        st.warning("Önce dosyaları keşfedin.")
+        return
+    trim = st.checkbox("Şehir ve metin baş/son boşluklarını temizle", value=st.session_state.trim)
+    st.session_state.trim = trim
+    plan = cleaner.preview_cleaning(st.session_state.files, trim_whitespace=trim)
+    st.info(f"Tespit edilen boşluklu hücre sayısı: {plan['dirty_cells']} | İptal siparişler korunur.")
+    if plan["examples"]:
+        st.table(pd.DataFrame(plan["examples"]))
+    if st.button("Dönüşüm Planını Onayla →", type="primary", disabled=not trim):
+        st.session_state.files = cleaner.apply_cleaning(st.session_state.files, trim_whitespace=trim)
+        st.session_state.cleaned = True
+        _go("06 · Şema Eşleme")
+
+
+def schema_mapping() -> None:
+    _page_header("06", "Şema Eşleme", "Farklı kaynak sütun adlarını hedef lab şemasına eşleyin.")
+    if not st.session_state.cleaned:
+        st.warning("Önce temizleme planını onaylayın.")
+        return
+    st.dataframe(pd.DataFrame(mapper.suggested_mappings()), width="stretch", hide_index=True)
+    if st.button("Eşlemeleri Onayla →", type="primary"):
+        st.session_state.mapped = True
+        _go("07 · Tablo İlişkileri")
+
+
+def table_relations() -> None:
+    _page_header("07", "Tablo İlişkileri", "Primary Key benzersizliğini ve 3 Foreign Key ilişkisini doğrulayın.")
+    if not st.session_state.mapped:
+        st.warning("Önce şema eşlemelerini onaylayın.")
+        return
+    st.markdown(theme.fk_graph_svg(), unsafe_allow_html=True)
+    integrity = mapper.validate_integrity(runtime.DEMO_FIXTURE)
+    st.json(integrity)
+    if st.button("İlişkileri Onayla ve PostgreSQL'e Geç →", type="primary"):
+        st.session_state.related = True
+        _go("08 · PostgreSQL Veri Merkezi")
+
+
+def postgres_hub() -> None:
+    active_schema = st.session_state.get("active_schema", "lab")
+    _page_header("08", "PostgreSQL Veri Merkezi", f"Aktif şema (`{active_schema}`) canlı tablo ve kayıt gezgini.")
+    services = runtime.check_services()
+    cat = runtime.live_catalog(schema=active_schema)
+    table_names = list(cat.get("tables", {}).keys()) or ["customers", "products", "orders", "order_items"]
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Aktif Şema", active_schema)
+    c2.metric("PostgreSQL Durumu", "Bağlı" if services["postgres"] else "DEMO (Kapalı)")
+    c3.metric("Tablo Sayısı", len(table_names))
+
+    if active_schema == "lab" and services["postgres"]:
+        if st.button("🔄 Demo Verisini (512 Sipariş) PostgreSQL `lab` Şemasına Eşitle", type="primary"):
+            counts = loader.sync_demo_fixture_to_postgres()
+            st.session_state.imported = True
+            st.success(f"PostgreSQL `lab` şeması eşitlendi: {counts}")
+
+    tab_name = st.selectbox("Tablo Seçin", table_names)
+    if services["postgres"] and cat.get("is_live"):
+        res = runtime.execute(f"SELECT * FROM {active_schema}.{tab_name} LIMIT 30;", allow_demo=False, catalog_data=cat)
+        if res.get("rows"):
+            st.dataframe(pd.DataFrame(res["rows"], columns=res["columns"]), width="stretch", hide_index=True)
+        else:
+            st.info(f"`{active_schema}.{tab_name}` tablosunda kayıt yok.")
+    elif tab_name in runtime.DEMO_FIXTURE:
+        rows = runtime.DEMO_FIXTURE[tab_name]
+        st.dataframe(pd.DataFrame(rows[:20]), width="stretch", hide_index=True)
+    else:
+        st.warning("Canlı PostgreSQL bağlantısı kapalı.")
+
+
+def knowledge_factory_page() -> None:
+    active_schema = st.session_state.get("active_schema", "lab")
+    _page_header("09", "Knowledge Dataset Factory (L2)", f"Aktif Şema: `{active_schema}` · Bilgi veri setleri ve izole şema profili.")
+
+    if active_schema != "lab":
+        cat = runtime.live_catalog(schema=active_schema)
+        prof = profiles.ensure_profile_from_catalog(active_schema, cat)
+        st.info(f"`{active_schema}` şeması satış veri tabanından izole kendi bilgi profilini (`data/profiles/{active_schema}.json`) kullanır.")
+        with st.form("add_custom_rule_form"):
+            st.subheader(f"➕ `{active_schema}` İçin Yeni İş Kuralı Ekle")
+            r_title = st.text_input("Kural Başlığı", placeholder="Örn: Yalnızca Aktif Çalışanlar")
+            r_text = st.text_area("Kural Açıklaması", placeholder="Örn: Maaş ortalamalarında is_active = True olan çalışanlar dahil edilir.")
+            r_must = st.text_input("Denetçi Anahtar İfadesi (Opsiyonel)", placeholder="Örn: is_active")
+            if st.form_submit_button("Kuralı Profile Kaydet", type="primary") and r_text.strip():
+                added = profiles.add_profile_rule(active_schema, r_title, r_text, must_contain=r_must)
+                st.success(f"Kural kaydedildi: {added['id']} — {added['title']}")
+                st.rerun()
+
+        p_tab1, p_tab2, p_tab3 = st.tabs(["Otomatik Şema Sözlüğü", f"Özel İş Kuralları ({len(prof.get('business_rules', []))})", f"Özel Few-Shot ({len(prof.get('few_shots', []))})"])
+        with p_tab1:
+            rows = [
+                {"Tablo": t, "Sütun": c, "Açıklama": desc}
+                for t, cols in prof.get("column_descriptions", {}).items()
+                for c, desc in cols.items()
+            ]
+            st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+        with p_tab2:
+            st.dataframe(pd.DataFrame(prof.get("business_rules", [])), width="stretch", hide_index=True)
+        with p_tab3:
+            st.dataframe(pd.DataFrame(prof.get("few_shots", [])), width="stretch", hide_index=True)
+        return
+
+    inv = knowledge_factory.dataset_inventory()
+    st.dataframe(pd.DataFrame(inv), width="stretch", hide_index=True)
+
+    tab1, tab2, tab3 = st.tabs(["30 İş Kuralı", "200 Türkçe Kavram", "60 Few-Shot SQL"])
+    with tab1:
+        cat = knowledge.load_json("catalog.json")
+        st.dataframe(pd.DataFrame(cat["business_rules"]), width="stretch", hide_index=True)
+    with tab2:
+        st.dataframe(pd.DataFrame(knowledge.synonyms()), width="stretch", hide_index=True)
+    with tab3:
+        st.dataframe(pd.DataFrame(knowledge.few_shots()), width="stretch", hide_index=True)
+
+
+def rag_center() -> None:
+    _page_header("10", "RAG Bilgi Merkezi (L3)", "Dört sabit RAG bileşeni: Schema Linking, Hybrid Retrieval, FK Graph, Few-Shot.")
+    q = st.text_input("Örnek Türkçe Soru", value=st.session_state.rag_question)
+    st.session_state.rag_question = q
+    ctx = rag.retrieve(q, mode="E1")
+    st.info(f"Kullanılan RAG vektör motoru: `{ctx.get('rag_backend')}` | Seçilen tablolar: {', '.join(ctx['selected_tables'])}")
+
+    t1, t2, t3, t4 = st.tabs(["RAG-01 Schema Linking", "RAG-02 Hybrid Retrieval", "RAG-03 FK Graph", "RAG-04 Few-Shot"])
+    with t1:
+        st.dataframe(pd.DataFrame(ctx["schema_links"]), width="stretch", hide_index=True)
+    with t2:
+        st.dataframe(pd.DataFrame(ctx["relevant_columns"]), width="stretch", hide_index=True)
+    with t3:
+        st.markdown(theme.fk_graph_svg(ctx["selected_tables"]), unsafe_allow_html=True)
+        st.write("JOIN Planı:", ctx["join_plan"])
+        if ctx["join_ambiguities"]:
+            st.warning(f"JOIN Belirsizliği: {ctx['join_ambiguities']}")
+    with t4:
+        for ex in ctx["few_shot_examples"]:
+            with st.expander(f"{ex['id']} · {ex['question']}"):
+                st.code(ex["sql"], language="sql")
+
+
+def memo_and_cb2() -> None:
+    _page_header("11", "MeMo (L4) ve Context Builder 2.0 (L5)", "Kurumsal bellek yönetimi ve CB01–CB12 bağlam oluşturma izi.")
+    status = management.memory_status()
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Temel Model (HF)", "Hazır" if status["base_model_ready"] else "Yok")
+    c2.metric("MeMo Adapter", "Hazır" if status["adapter_ready"] else "Eğitilmedi")
+    c3.metric("Reflection QA", "Hazır" if status["reflection_train_ready"] else "Üretilmedi")
+    c4.metric("QA Doğruluk", f"{status['qa_accuracy'] * 100:.1f}%" if status["qa_accuracy"] is not None else "—")
+
+    b1, b2 = st.columns(2)
+    with b1:
+        if st.button("Reflection QA (300/60/100) Üret"):
+            res = management.run_memory("reflection")
+            st.success("Reflection QA dosyaları outputs/ altına yazıldı.") if res["ok"] else st.error(res["stderr"])
+    with b2:
+        device = st.selectbox("Eğitim Cihazı", ["cpu", "cuda"])
+        if st.button("MeMo LoRA Eğitimi Başlat"):
+            res = management.run_memory("train", device=device, epochs=3)
+            st.success("Eğitim tamamlandı.") if res["ok"] else st.warning(res["stderr"] or res["stdout"])
+
+    st.subheader("Context Builder 2.0 (CB01–CB12) Canlı Önizleme")
+    ctx = rag.retrieve(st.session_state.rag_question, mode="E1")
+    st.write("Token Bütçesi:", ctx["token_report"])
+    st.dataframe(pd.DataFrame(ctx["cb_trace"]), width="stretch", hide_index=True)
+
+
+MODE_LABELS = {
+    "E0": "E0 · Yalnız Qwen",
+    "E1": "E1 · Qwen + RAG",
+    "E2": "E2 · Qwen + RAG + MeMo",
+}
+
+
+def _memo_used(ctx: dict[str, Any] | None) -> bool:
+    return bool(ctx) and any(str(r).startswith("[MeMo") for r in ctx.get("business_rules", []))
+
+
+def _run_comparison(
+    question: str,
+    catalog_data: dict[str, Any] | None = None,
+    model: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Aynı soruyu E0, E1 ve E2 modlarında üretir (hiçbirini çalıştırmaz)."""
+    import time
+
+    gate = runtime.inspect_question(question)
+    if gate["status"] != "OK":
+        return {m: {**gate, "elapsed": 0.0} for m in MODE_LABELS}
+
+    services = runtime.check_services()
+    results: dict[str, dict[str, Any]] = {}
+    progress = st.progress(0.0, text="Karşılaştırma başlıyor...")
+    for i, mode in enumerate(MODE_LABELS):
+        progress.progress(i / 3, text=f"{MODE_LABELS[mode]} için SQL üretiliyor...")
+        start = time.perf_counter()
+        if services["ollama"]:
+            res = runtime.generate_checked(
+                question,
+                mode=mode,
+                catalog_data=catalog_data,
+                model=model,
+                auto_repair=False,
+            )
+        else:
+            # Model kapalıyken sahte SQL üretilmez; yalnızca bağlam farkı gösterilir.
+            res = {
+                "status": "MODEL_UNAVAILABLE",
+                "reason": "Ollama kapalı; yalnızca RAG bağlamı karşılaştırılıyor.",
+                "context": rag.retrieve(question, live_schema=catalog_data, mode=mode),
+            }
+        res["elapsed"] = round(time.perf_counter() - start, 2)
+        results[mode] = res
+    progress.progress(1.0, text="Karşılaştırma tamamlandı.")
+    return results
+
+
+def _run_model_ab(
+    question: str,
+    mode: str,
+    model_a: str,
+    model_b: str,
+    catalog_data: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Aynı soru ve bağlam üzerinde iki farklı Ollama modelini yan yana kıyaslar."""
+    import time
+
+    gate = runtime.inspect_question(question)
+    if gate["status"] != "OK":
+        return {model_a: {**gate, "elapsed": 0.0}, model_b: {**gate, "elapsed": 0.0}}
+
+    services = runtime.check_services()
+    out: dict[str, dict[str, Any]] = {}
+    for m_name in (model_a, model_b):
+        start = time.perf_counter()
+        if services["ollama"]:
+            res = runtime.generate_checked(
+                question,
+                mode=mode,
+                catalog_data=catalog_data,
+                model=m_name,
+                auto_repair=False,
+            )
+        else:
+            res = {
+                "status": "MODEL_UNAVAILABLE",
+                "reason": f"{m_name} için Ollama sunucusu kapalı.",
+            }
+        res["elapsed"] = round(time.perf_counter() - start, 2)
+        out[m_name] = res
+    return out
+
+
+def _render_context_panel(ctx: dict[str, Any], key_prefix: str) -> None:
+    """Qwen'e giden tam prompt'u ve CB01–CB12 bağlam bileşenlerini gösterir."""
+    tok = ctx.get("token_report", {})
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Mod", ctx.get("mode", "—"))
+    m2.metric("Tablo", len(ctx.get("schema", {})))
+    m3.metric("İş Kuralı", len(ctx.get("business_rules", [])))
+    m4.metric("Token", f"{tok.get('estimated_input_tokens', '—')} / {tok.get('input_budget_tokens', '—')}")
+
+    if ctx.get("mode") == "E2":
+        if _memo_used(ctx):
+            st.success("MeMo kurumsal bellek yanıtı bağlama eklendi.")
+        else:
+            st.warning("MeMo adapter eğitilmediği için E2, RAG iş kurallarına geri düştü (E1 ile aynı bağlam).")
+    if ctx.get("conflicts"):
+        st.warning(f"CB07 çelişki/uyarı: {ctx['conflicts']}")
+
+    tabs = st.tabs(["Prompt", "Tablolar & JOIN", "İş Kuralları", "Few-Shot", "Kavram Eşleme", "CB01–CB12 İzi"])
+    with tabs[0]:
+        st.caption("Sistem mesajı")
+        st.code(ctx.get("system_prompt", ""), language="text")
+        st.caption("Kullanıcı mesajı (Qwen3.5-4B'ye giden tam metin)")
+        st.code(ctx.get("prompt", ""), language="text")
+    with tabs[1]:
+        st.write("**Seçilen tablolar:**", ", ".join(ctx.get("selected_tables", [])) or "—")
+        st.write("**Başlangıç (seed) tabloları:**", ", ".join(ctx.get("seed_tables", [])) or "—")
+        st.markdown(theme.fk_graph_svg(ctx.get("selected_tables", [])), unsafe_allow_html=True)
+        st.write("**JOIN planı:**")
+        if ctx.get("join_plan"):
+            for j in ctx["join_plan"]:
+                st.code(j, language="sql")
+        else:
+            st.caption("JOIN planı yok (E0 modu veya tek tablo).")
+        cols = ctx.get("relevant_columns", [])
+        if cols:
+            st.write("**Hybrid Retrieval sütun skorları:**")
+            st.dataframe(
+                pd.DataFrame(cols)[[c for c in ["table", "column", "bm25", "vector", "rrf"] if c in pd.DataFrame(cols).columns]],
+                width="stretch",
+                hide_index=True,
+            )
+    with tabs[2]:
+        rules = ctx.get("business_rules", [])
+        if rules:
+            for r in rules:
+                st.markdown(f"- {r}")
+        else:
+            st.caption("İş kuralı kullanılmadı (E0 modu).")
+    with tabs[3]:
+        shots = ctx.get("few_shot_examples", [])
+        if shots:
+            for ex in shots:
+                st.markdown(f"**{ex.get('id', '')}** · {ex.get('question', '')}")
+                st.code(ex.get("sql", ""), language="sql")
+        else:
+            st.caption("Few-shot örnek kullanılmadı (E0 modu).")
+    with tabs[4]:
+        links = ctx.get("schema_links", [])
+        if links:
+            st.dataframe(pd.DataFrame(links), width="stretch", hide_index=True)
+        else:
+            st.caption("Eşleşen Türkçe kavram yok.")
+    with tabs[5]:
+        st.dataframe(pd.DataFrame(ctx.get("cb_trace", [])), width="stretch", hide_index=True)
+
+
+def _render_comparison(results: dict[str, dict[str, Any]], catalog_data: dict[str, Any] | None = None) -> None:
+    """E0/E1/E2 sonuçlarını üç sütunda yan yana gösterir."""
+    st.subheader("🔍 E0 vs E1 vs E2 Karşılaştırması")
+    cols = st.columns(3)
+    for col, (mode, res) in zip(cols, results.items()):
+        with col:
+            with st.container(border=True):
+                st.markdown(f"**{MODE_LABELS[mode]}**")
+                status = res.get("status", "—")
+                ok = status == "SQL_READY"
+                st.markdown(theme.chip(status, "ok" if ok else "warn") + theme.chip(f"{res.get('elapsed', 0)} sn"), unsafe_allow_html=True)
+                if res.get("sql"):
+                    st.code(res["sql"], language="sql")
+                    val = res.get("validation") or runtime.validate(res["sql"], catalog_data=catalog_data)
+                    if val.get("valid"):
+                        st.caption(f"✅ SQLGlot geçti · Tablolar: {', '.join(val.get('tables', []))}")
+                    else:
+                        st.caption(f"❌ {val.get('error', '')}")
+                elif res.get("reason") or res.get("error"):
+                    st.info(res.get("reason") or res.get("error"))
+
+                ctx = res.get("context")
+                if ctx:
+                    tok = ctx.get("token_report", {})
+                    st.caption(
+                        f"Tablo: {len(ctx.get('schema', {}))} · Kural: {len(ctx.get('business_rules', []))} · "
+                        f"Few-shot: {len(ctx.get('few_shot_examples', []))} · Token: {tok.get('estimated_input_tokens', '—')}"
+                    )
+                    if mode == "E2" and not _memo_used(ctx):
+                        st.caption("⚠️ MeMo adapter yok → RAG kurallarına geri düştü.")
+
+                if res.get("sql") and st.button("Bu SQL'i Seç", key=f"pick_{mode}", width="stretch"):
+                    st.session_state.pending_sql = res["sql"]
+                    st.session_state.pending_ctx = ctx
+                    st.session_state.pending_gate = {"status": status, "reason": f"{MODE_LABELS[mode]} çıktısı seçildi; onaylayıp çalıştırabilirsiniz."}
+                    st.session_state.mode = mode
+                    st.session_state.sql_editor_rev += 1
+                    st.rerun()
+
+    # Bağlam farkları
+    ctxs = {m: r.get("context") for m, r in results.items() if r.get("context")}
+    if ctxs:
+        with st.expander("🧠 Modlara göre Prompt & RAG bağlamını karşılaştır", expanded=False):
+            mode_pick = st.radio("İncelenecek mod", list(ctxs.keys()), format_func=lambda m: MODE_LABELS[m], horizontal=True, key="cmp_ctx_mode")
+            _render_context_panel(ctxs[mode_pick], key_prefix=f"cmp_{mode_pick}")
+
+    # Üç SQL'i manuel onayla çalıştırıp sonuçları kıyasla
+    valid_sqls = {m: r["sql"] for m, r in results.items() if r.get("sql") and runtime.validate(r["sql"], catalog_data=catalog_data)["valid"]}
+    if valid_sqls:
+        if st.button(f"✅ Geçerli {len(valid_sqls)} SQL'i Onayla, Çalıştır ve Sonuçları Kıyasla", type="primary"):
+            exec_res: dict[str, Any] = {}
+            for m, sql in valid_sqls.items():
+                try:
+                    exec_res[m] = runtime.execute(sql, allow_demo=(catalog_data is None or catalog_data.get("schema") == "lab"), catalog_data=catalog_data)
+                except Exception as exc:  # noqa: BLE001
+                    exec_res[m] = {"status": "ERROR", "error": str(exc), "rows": [], "columns": [], "row_count": 0, "source": "—"}
+            st.session_state.compare_exec = exec_res
+
+    exec_res = st.session_state.get("compare_exec")
+    if exec_res:
+        from benchmark.run import equal
+
+        st.markdown("**Çalıştırma sonuçları**")
+        modes = list(exec_res.keys())
+        summary_rows = []
+        for m in modes:
+            r = exec_res[m]
+            same_as = [o for o in modes if o != m and equal(r.get("rows", []), exec_res[o].get("rows", []), ordered=False)]
+            summary_rows.append({
+                "Mod": MODE_LABELS[m],
+                "Durum": r.get("status"),
+                "Satır": r.get("row_count", 0),
+                "Kaynak": r.get("source"),
+                "Aynı sonucu veren": ", ".join(same_as) or "—",
+                "Hata": r.get("error", ""),
+            })
+        st.dataframe(pd.DataFrame(summary_rows), width="stretch", hide_index=True)
+        rcols = st.columns(len(modes))
+        for rc, m in zip(rcols, modes):
+            with rc:
+                st.caption(MODE_LABELS[m])
+                r = exec_res[m]
+                if r.get("rows"):
+                    st.dataframe(pd.DataFrame(r["rows"], columns=r["columns"]), width="stretch", hide_index=True)
+                else:
+                    st.caption("Sonuç yok.")
+
+
+def _push_history(
+    question: str,
+    mode: str,
+    sql: str | None,
+    status: str,
+    row_count: int | None = None,
+) -> None:
+    """Oturum sorgu geçmişine yeni bir kayıt ekler (en yeni üstte, en fazla 25 kayıt)."""
+    from datetime import datetime
+
+    entry = {
+        "time": datetime.now().strftime("%H:%M:%S"),
+        "mode": mode,
+        "question": question,
+        "sql": sql or "",
+        "status": status,
+        "row_count": row_count,
+    }
+    history: list[dict[str, Any]] = st.session_state.get("query_history", [])
+    history.insert(0, entry)
+    st.session_state.query_history = history[:25]
+
+
+def query_lab() -> None:
+    active_schema = st.session_state.get("active_schema", "lab")
+    active_model = st.session_state.get("active_model", runtime.DEFAULT_MODEL)
+    active_cat = runtime.live_catalog(schema=active_schema)
+    _page_header(
+        "12",
+        "Türkçe Sorgu Laboratuvarı (L6–L7)",
+        f"Aktif Şema: `{active_schema}` ({len(active_cat.get('tables', {}))} tablo) · Model: `{active_model}` · Tam manuel onaylı.",
+    )
+
+    mode_options = ["E0 (Yalnız Qwen)", "E1 (Qwen + RAG)", "E2 (Qwen + RAG + MeMo)"]
+    mode_codes = ["E0", "E1", "E2"]
+    curr_idx = mode_codes.index(st.session_state.mode) if st.session_state.mode in mode_codes else 1
+    mc_left, mc_right = st.columns([2, 1])
+    mode = mc_left.radio("Deney Modu", mode_options, index=curr_idx, horizontal=True, key="query_mode_radio")
+    mode_code = mode.split()[0]
+    st.session_state.mode = mode_code
+
+    router_opts = ["auto", "direct", "thinking"]
+    r_idx = router_opts.index(st.session_state.get("router_mode", "auto"))
+    router_choice = mc_right.selectbox(
+        "Hibrit Mod Yönlendiricisi",
+        router_opts,
+        index=r_idx,
+        format_func=lambda x: {"auto": "Otomatik (Direct / Thinking)", "direct": "Direct (Hızlı)", "thinking": "Thinking (Derin)"}[x],
+        key="query_router_select",
+    )
+    st.session_state.router_mode = router_choice
+
+    q = st.text_area("Türkçe Sorunuz", value=st.session_state.question, height=90)
+    st.session_state.question = q
+
+    t_hints = temporal.resolve_temporal(q)
+    if t_hints:
+        st.info("📅 **Göreli Tarih Çözümleme:** " + " | ".join(f"`{h['expression']}` → `{h['start']} .. {h['end']}`" for h in t_hints))
+
+    if active_schema == "hr_demo":
+        preset_qs = [
+            "Departmanlara göre ortalama maaşı azalan sırada göster.",
+            "Mühendislik departmanındaki aktif çalışanların ad ve maaşlarını listele.",
+            "En çok onaylı izin günü kullanan ilk 5 çalışan kim?",
+            "Şehirlere göre toplam çalışan sayısını göster.",
+            "Çalışan kayıtlarını sil.",
+        ]
+    else:
+        preset_qs = [
+            "2026-04 döneminde ciroya göre ilk 3 müşteriyi göster.",
+            "Şehirlere göre toplam ciroyu azalan sırada göster.",
+            "Trabzon için toplam brüt kâr kaç TL?",
+            "En iyi müşteri kim?",
+            "Satış kayıtlarını sil.",
+        ]
+    cols = st.columns(len(preset_qs))
+    for i, pq in enumerate(preset_qs):
+        if cols[i].button(f"Örnek {i+1}", key=f"preset_{i}"):
+            st.session_state.question = pq
+            st.session_state.pending_sql = None
+            st.session_state.sql_explanation = None
+            st.session_state.sql_editor_rev += 1
+            st.rerun()
+
+    triggered = st.session_state.pop("auto_preview_trigger", False)
+    btn_gen, btn_cmp, btn_clr = st.columns([2, 2, 1])
+    gen_clicked = btn_gen.button("SQL Üret ve Önizle (Çalıştırmaz)", type="primary", width="stretch")
+    cmp_clicked = btn_cmp.button("🔍 E0 vs E1 vs E2 Yan Yana Karşılaştır", width="stretch")
+    clr_clicked = btn_clr.button("🧹 Temizle", width="stretch")
+
+    if clr_clicked:
+        st.session_state.question = ""
+        st.session_state.pending_sql = None
+        st.session_state.pending_ctx = None
+        st.session_state.pending_gate = None
+        st.session_state.sql_explanation = None
+        st.session_state.compare_results = None
+        st.session_state.compare_exec = None
+        st.session_state.last_result = None
+        st.session_state.sql_editor_rev += 1
+        st.rerun()
+
+    if cmp_clicked:
+        st.session_state.compare_results = _run_comparison(q, catalog_data=active_cat, model=active_model)
+        st.session_state.compare_question = q
+        st.session_state.compare_exec = None
+
+    if gen_clicked or triggered:
+        st.session_state.sql_explanation = None
+        gate = runtime.inspect_question(q)
+        st.session_state.pending_gate = gate
+        if gate["status"] != "OK":
+            st.session_state.pending_sql = None
+            st.session_state.pending_ctx = None
+            _push_history(q, mode_code, None, gate["status"])
+        else:
+            services = runtime.check_services()
+            if services["ollama"]:
+                with st.spinner(f"`{active_model}` `{active_schema}` şeması için SQL üretiyor..."):
+                    gen = runtime.generate_checked(
+                        q,
+                        mode=mode_code,
+                        catalog_data=active_cat,
+                        model=active_model,
+                        auto_repair=False,
+                        router_override=router_choice,
+                    )
+                st.session_state.pending_gate = gen
+                st.session_state.pending_sql = gen.get("sql")
+                st.session_state.pending_ctx = gen.get("context")
+                st.session_state.sql_editor_rev += 1
+                _push_history(q, mode_code, gen.get("sql"), gen.get("status", "—"))
+            else:
+                ctx = rag.retrieve(q, live_schema=active_cat, mode=mode_code)
+                st.session_state.pending_ctx = ctx
+                q_norm = knowledge.normalized(q)
+                matched = next(
+                    (s for s in scenarios_100.scenarios_100() if active_schema == "lab" and knowledge.normalized(s["question"]) == q_norm and s["reference_sql"]),
+                    None,
+                )
+                if matched:
+                    st.session_state.pending_sql = matched["reference_sql"]
+                    st.session_state.last_chart = matched.get("chart", "bar")
+                    st.session_state.pending_gate = {"status": "DEMO_REFERENCE", "reason": "Ollama kapalı; referans SQL önizleniyor."}
+                    st.session_state.sql_editor_rev += 1
+                    _push_history(q, mode_code, matched["reference_sql"], "DEMO_REFERENCE")
+                else:
+                    st.session_state.pending_sql = None
+                    st.session_state.pending_gate = {"status": "MODEL_UNAVAILABLE", "reason": "Ollama Qwen3.5-4B kapalı; serbest soru için yerel model gerekir."}
+                    _push_history(q, mode_code, None, "MODEL_UNAVAILABLE")
+
+    gate_info = st.session_state.pending_gate
+    if gate_info:
+        chips_html = theme.chip(gate_info["status"], "ok" if gate_info["status"] in {"SQL_READY", "DEMO_REFERENCE"} else "warn")
+        r_info = gate_info.get("router")
+        if r_info:
+            chips_html += theme.chip(f"Router: {r_info.get('mode', '').upper()}", "ok" if r_info.get("mode") == "direct" else "")
+        st.write("Durum:", chips_html, unsafe_allow_html=True)
+        if r_info and r_info.get("reason"):
+            st.caption(f"🧭 {r_info['reason']}")
+        if gate_info.get("reason"):
+            st.info(gate_info["reason"])
+
+    if st.session_state.pending_sql:
+        st.subheader("Üretilen / Önizlenen SQL (Manuel Onay Bekliyor)")
+        edited_sql = st.text_area(
+            "SQL (İsterseniz inceleyin)",
+            value=st.session_state.pending_sql,
+            height=140,
+            key=f"sql_editor_{st.session_state.sql_editor_rev}",
+        )
+
+        t1, t2, t3 = st.columns(3)
+        if t1.button("✨ SQL'i Biçimlendir (Pretty)", width="stretch"):
+            st.session_state.pending_sql = runtime.format_sql(edited_sql)
+            st.session_state.sql_editor_rev += 1
+            st.rerun()
+        if t2.button("📝 Türkçe Açıkla", width="stretch"):
+            st.session_state.sql_explanation = runtime.explain_sql_tr(edited_sql)
+        if t3.button("⭐ Few-Shot Havuzuna Kaydet", width="stretch"):
+            check = runtime.validate(edited_sql, catalog_data=active_cat)
+            if not check["valid"]:
+                st.error(f"Geçersiz SQL havuza kaydedilemez: {check['error']}")
+            else:
+                saved = knowledge.append_few_shot(
+                    question=st.session_state.question,
+                    sql=edited_sql,
+                    tables=check.get("tables", []),
+                    tags=["user_saved", active_schema, mode_code.lower()],
+                )
+                favs: list[dict[str, Any]] = st.session_state.get("favorites", [])
+                if not any(f["question"] == st.session_state.question and f["sql"] == edited_sql for f in favs):
+                    favs.insert(0, {"question": st.session_state.question, "sql": edited_sql, "mode": mode_code})
+                    st.session_state.favorites = favs[:25]
+                if saved["saved"]:
+                    st.success(f"Kaydedildi: `{saved['record']['id']}` (data/few_shot.jsonl · toplam {saved['total']} örnek).")
+                else:
+                    st.warning(f"{saved['reason']} (Oturum favorilerine eklendi.)")
+
+        if st.session_state.get("sql_explanation"):
+            with st.container(border=True):
+                st.markdown("**📝 SQL Türkçe Özeti**")
+                for bullet in st.session_state.sql_explanation:
+                    st.markdown(f"- {bullet}")
+
+        val = runtime.validate(edited_sql, catalog_data=active_cat)
+        custom_rules = active_cat.get("business_rules", []) if active_schema != "lab" else None
+        lint_warnings = rule_linter.lint_sql(st.session_state.question, edited_sql, schema_name=active_schema, custom_rules=custom_rules)
+        for lw in lint_warnings:
+            st.warning(f"⚠️ **İş Kuralı Denetçisi ({lw['code']}):** {lw['message']}")
+
+        if val["valid"]:
+            st.success(f"SQLGlot Güvenlik ve Şema Doğrulaması: GEÇTİ (`{active_schema}` · Salt okunur SELECT)")
+            if st.button("Onayla ve Çalıştır →", type="primary"):
+                res = runtime.execute(edited_sql, allow_demo=(active_schema == "lab"), catalog_data=active_cat)
+                st.session_state.last_result = res
+                st.session_state.last_sql = edited_sql
+                st.session_state.last_question = st.session_state.question
+                _push_history(st.session_state.question, mode_code, edited_sql, res["status"], res["row_count"])
+                st.success(f"Sorgu çalıştırıldı ({res['source']}) — {res['row_count']} satır döndü.")
+        else:
+            st.error(f"SQLGlot Doğrulama Hatası: {val['error']}")
+            if st.button("🩹 Otomatik Onar (Self-Healing · Max 2 Deneme)", key="self_heal_btn"):
+                with st.spinner("Hata ve şema modele geri besleniyor..."):
+                    healed = runtime.generate_checked(
+                        st.session_state.question,
+                        mode=mode_code,
+                        catalog_data=active_cat,
+                        model=active_model,
+                        auto_repair=True,
+                        max_attempts=3,
+                        router_override=router_choice,
+                    )
+                st.session_state.pending_gate = healed
+                if healed.get("sql"):
+                    st.session_state.pending_sql = healed["sql"]
+                    st.session_state.sql_editor_rev += 1
+                st.rerun()
+
+    if st.session_state.get("pending_ctx"):
+        with st.expander(f"🧠 Kullanılan RAG & Prompt'u Göster (CB01–CB12) · Mod {st.session_state.pending_ctx.get('mode', mode_code)}", expanded=False):
+            _render_context_panel(st.session_state.pending_ctx, key_prefix="main")
+
+    if st.session_state.get("compare_results") and st.session_state.get("compare_question") == q:
+        _render_comparison(st.session_state.compare_results, catalog_data=active_cat)
+
+    # İki Ollama Modelini (ör. qwen3.5:4b vs hati-glint-sql) Yan Yana Karşılaştır
+    avail_models = runtime.list_ollama_models()
+    with st.expander("⚖️ İki Modeli Yan Yana Karşılaştır (Örn: qwen3.5:4b vs hati-glint-sql)", expanded=False):
+        if len(avail_models) < 2:
+            st.info(
+                "Şu an Ollama'da yalnızca 1 model görünüyor. İkinci bir model (ör. `hati-glint-sql`) "
+                "eklediğinizde burada aynı soruda iki modeli yan yana kıyaslayabilirsiniz."
+            )
+        else:
+            mc1, mc2, mc3 = st.columns([2, 2, 1])
+            m_a = mc1.selectbox("Model A", avail_models, index=0, key="cmp_model_a")
+            default_b = 1 if len(avail_models) > 1 else 0
+            m_b = mc2.selectbox("Model B", avail_models, index=default_b, key="cmp_model_b")
+            if mc3.button("Kıyasla", type="primary", key="run_model_ab_btn", width="stretch"):
+                st.session_state.model_compare_results = _run_model_ab(
+                    q, mode=mode_code, model_a=m_a, model_b=m_b, catalog_data=active_cat
+                )
+                st.session_state.model_compare_question = q
+
+        ab_res = st.session_state.get("model_compare_results")
+        if ab_res and st.session_state.get("model_compare_question") == q:
+            ab_cols = st.columns(len(ab_res))
+            for col, (m_name, m_out) in zip(ab_cols, ab_res.items()):
+                with col:
+                    with st.container(border=True):
+                        st.markdown(f"**`{m_name}`**")
+                        st.markdown(
+                            theme.chip(m_out.get("status", "—"), "ok" if m_out.get("status") == "SQL_READY" else "warn")
+                            + theme.chip(f"{m_out.get('elapsed', 0)} sn"),
+                            unsafe_allow_html=True,
+                        )
+                        if m_out.get("sql"):
+                            st.code(m_out["sql"], language="sql")
+                            if st.button("Bu SQL'i Seç", key=f"pick_ab_{m_name}", width="stretch"):
+                                st.session_state.pending_sql = m_out["sql"]
+                                st.session_state.pending_ctx = m_out.get("context")
+                                st.session_state.pending_gate = {"status": m_out["status"], "reason": f"`{m_name}` çıktısı seçildi."}
+                                st.session_state.sql_editor_rev += 1
+                                st.rerun()
+                        elif m_out.get("reason") or m_out.get("error"):
+                            st.info(m_out.get("reason") or m_out.get("error"))
+
+    if st.session_state.last_result and st.session_state.last_question == st.session_state.question:
+        res = st.session_state.last_result
+        st.subheader(f"Sorgu Sonucu ({res['source']})")
+        if res["rows"]:
+            st.dataframe(pd.DataFrame(res["rows"], columns=res["columns"]), width="stretch", hide_index=True)
+        else:
+            st.info("Sorgu geçerli ancak eşleşen kayıt bulunamadı (NO_DATA).")
+
+        # Geri Bildirim Döngüsü (Doğru / Hatalı + Few-Shot Terfisi)
+        fb_c1, fb_c2, fb_c3 = st.columns([1, 1, 2])
+        if fb_c1.button("👍 Doğru (Few-Shot'a Ekle)", key="fb_good_btn", width="stretch"):
+            fb_res = feedback.record_feedback(
+                question=st.session_state.question,
+                sql=st.session_state.last_sql or "",
+                schema_name=active_schema,
+                mode=mode_code,
+                model=active_model,
+                is_correct=True,
+                promote_to_few_shot=True,
+                tables=runtime.validate(st.session_state.last_sql or "", catalog_data=active_cat).get("tables", []),
+            )
+            prom = fb_res.get("promoted") or {}
+            msg = "Geri bildirim kaydedildi."
+            if prom.get("saved"):
+                msg += f" Few-Shot havuzuna eklendi (`{prom['record']['id']}`)."
+            st.success(msg)
+        if fb_c2.button("👎 Hatalı İşaretle", key="fb_bad_btn", width="stretch"):
+            feedback.record_feedback(
+                question=st.session_state.question,
+                sql=st.session_state.last_sql or "",
+                schema_name=active_schema,
+                mode=mode_code,
+                model=active_model,
+                is_correct=False,
+                promote_to_few_shot=False,
+            )
+            st.warning("Hatalı sonuç geri bildirimi `outputs/feedback.jsonl` dosyasına kaydedildi.")
+        fb_stats = feedback.feedback_stats()
+        fb_c3.caption(f"Toplam geri bildirim: {fb_stats['total']} (👍 {fb_stats['correct']} · 👎 {fb_stats['incorrect']})")
+
+    # Oturum Sorgu Geçmişi & Favoriler
+    hist = st.session_state.get("query_history", [])
+    favs = st.session_state.get("favorites", [])
+    with st.expander(f"📋 Sorgu Geçmişi ({len(hist)}) & Favoriler ({len(favs)})", expanded=False):
+        htab, ftab = st.tabs(["Son Sorgular", "Favoriler"])
+        with htab:
+            if not hist:
+                st.caption("Bu oturumda henüz sorgu geçmişi yok.")
+            else:
+                if st.button("Geçmişi Temizle", key="clear_hist_btn"):
+                    st.session_state.query_history = []
+                    st.rerun()
+                for idx, item in enumerate(hist):
+                    c_info, c_act = st.columns([5, 1])
+                    rows_txt = f" · {item['row_count']} satır" if item["row_count"] is not None else ""
+                    c_info.markdown(f"`{item['time']}` **{item['mode']}** · `{item['status']}`{rows_txt} — {item['question']}")
+                    if c_act.button("↩️ Geri Yükle", key=f"restore_hist_{idx}"):
+                        st.session_state.question = item["question"]
+                        st.session_state.pending_sql = item["sql"] or None
+                        st.session_state.mode = item["mode"]
+                        st.session_state.sql_explanation = None
+                        st.session_state.sql_editor_rev += 1
+                        st.rerun()
+        with ftab:
+            if not favs:
+                st.caption("Henüz favori eklenmedi. '⭐ Few-Shot Havuzuna Kaydet' düğmesini kullanabilirsiniz.")
+            else:
+                for idx, item in enumerate(favs):
+                    c_info, c_act = st.columns([5, 1])
+                    c_info.markdown(f"⭐ **{item['mode']}** — {item['question']}")
+                    if c_act.button("↩️ Geri Yükle", key=f"restore_fav_{idx}"):
+                        st.session_state.question = item["question"]
+                        st.session_state.pending_sql = item["sql"]
+                        st.session_state.mode = item["mode"]
+                        st.session_state.sql_explanation = None
+                        st.session_state.sql_editor_rev += 1
+                        st.rerun()
+
+
+def query_flow() -> None:
+    _page_header("13", "Sorgu Akışı (L0–L9)", "Katman bazlı işlem izi ve Context Builder 2.0 adımları.")
+    ctx = st.session_state.pending_ctx or rag.retrieve(st.session_state.question, mode=st.session_state.mode)
+    steps = [
+        ("L0–L1", "Veri & PostgreSQL", f"Şema: {ctx['schema_name']} | Tablolar: {', '.join(ctx['selected_tables'])}"),
+        ("L2–L3", "Türkçe NLP & RAG", f"Kavram: {len(ctx['schema_links'])} | Sütun: {len(ctx['relevant_columns'])} | Few-shot: {len(ctx['few_shot_examples'])}"),
+        ("L4–L5", "MeMo & Context Builder 2.0", f"Mod: {ctx['mode']} | Token: {ctx['token_report'].get('estimated_input_tokens')} / {ctx['token_report'].get('input_budget_tokens')}"),
+        ("L6–L7", "Qwen3.5-4B & SQLGlot", st.session_state.last_sql or st.session_state.pending_sql or "Henüz SQL üretilmedi."),
+        ("L8–L9", "Yürütme & Kanıt", f"Sonuç satırı: {st.session_state.last_result['row_count']}" if st.session_state.last_result else "Henüz çalıştırılmadı."),
+    ]
+    for code, title, detail in steps:
+        with st.expander(f"{code} · {title}", expanded=True):
+            st.write(detail)
+    st.subheader("Context Builder 2.0 (CB01–CB12) İz Kayıtları")
+    st.dataframe(pd.DataFrame(ctx["cb_trace"]), width="stretch", hide_index=True)
+
+
+def analysis_reports() -> None:
+    _page_header("14", "Analiz ve Raporlar (L8–L9)", "Sonuç tablosu, grafik, Türkçe rapor ve CSV/SQL dışa aktarma.")
+    res = st.session_state.last_result
+    if not res:
+        st.info("Henüz çalıştırılmış bir sorgu sonucu yok. '12 · Türkçe Sorgu Laboratuvarı' üzerinden bir sorguyu onaylayıp çalıştırın.")
+        return
+
+    df = pd.DataFrame(res["rows"], columns=res["columns"])
+    st.subheader(st.session_state.last_question or "Sorgu Sonucu")
+    st.caption(f"Veri kaynağı: {res['source']} · Satır sayısı: {res['row_count']}")
+
+    if len(df.columns) >= 2 and len(df) > 1:
+        chart_df = df.set_index(df.columns[0])
+        if st.session_state.last_chart == "line":
+            st.line_chart(chart_df[df.columns[1]])
+        else:
+            st.bar_chart(chart_df[df.columns[1]])
+    elif len(df) == 1 and len(df.columns) == 1:
+        st.metric(df.columns[0], f"{df.iloc[0, 0]}")
+
+    st.dataframe(df, width="stretch", hide_index=True)
+
+    c1, c2 = st.columns(2)
+    c1.download_button(
+        "CSV İndir",
+        data=df.to_csv(index=False).encode("utf-8-sig"),
+        file_name="trsql_sonuc.csv",
+        mime="text/csv",
+    )
+    c2.download_button(
+        "SQL İndir",
+        data=(st.session_state.last_sql or "").encode("utf-8"),
+        file_name="trsql_sorgu.sql",
+        mime="text/plain",
+    )
+
+
+def benchmark_lab() -> None:
+    _page_header("15", "Benchmark ve 100 Sorgu Test Lab (L8–L9)", "40 Gold SQL, yerel kanıt raporları ve Q001–Q100 senaryo kayıt defteri.")
+    local_rep = evidence.load_local()
+    if local_rep:
+        st.subheader("Yerel Benchmark Raporu (outputs/benchmark/summary.json)")
+        st.json(evidence.summary(local_rep))
+    else:
+        st.info("Henüz yerel benchmark raporu üretilmemiş.")
+
+    t1, t2 = st.tabs(["100 Senaryo (Q001–Q100)", "40 Gold SQL + Oracle"])
+    with t1:
+        all_100 = scenarios_100.scenarios_100()
+        status_filter = st.selectbox("Beklenen Durum", ["ALL"] + sorted({s["expected_status"] for s in all_100}))
+        search = st.text_input("Senaryo Ara", placeholder="Q033, Trabzon, sil...")
+        filtered = [
+            s for s in all_100
+            if (status_filter == "ALL" or s["expected_status"] == status_filter)
+            and knowledge.normalized(search) in knowledge.normalized(f"{s['id']} {s['question']} {s['category']}")
+        ]
+        st.dataframe(
+            pd.DataFrame([{"ID": s["id"], "Kategori": s["category"], "Soru": s["question"], "Beklenen": s["expected_status"], "Rota": s["expected_route"]} for s in filtered]),
+            width="stretch",
+            hide_index=True,
+        )
+    with t2:
+        st.dataframe(
+            pd.DataFrame([{"ID": c["id"], "Kategori": c["category"], "Soru": c["question"], "Sıralı": c["ordered"]} for c in cases.cases()]),
+            width="stretch",
+            hide_index=True,
+        )
+
+
+def system_status() -> None:
+    _page_header("16", "Sistem Durumu", "Çalışma sözleşmesi, servis bağlantıları, geri bildirim ve oturum yönetimi.")
+    services = runtime.check_services()
+    mem = management.memory_status()
+    fb = feedback.feedback_stats()
+    active_model = st.session_state.get("active_model", runtime.DEFAULT_MODEL)
+    active_schema = st.session_state.get("active_schema", "lab")
+    st.table(pd.DataFrame([
+        {"Parametre": "Aktif Üretken Model", "Değer": f"{active_model} (Ollama, API anahtarı yok · ADR-001)"},
+        {"Parametre": "Aktif Veritabanı Şeması", "Değer": f"PostgreSQL 16 ({active_schema} şeması, port 55432)"},
+        {"Parametre": "Ollama Bağlantısı", "Değer": "Açık" if services["ollama"] else "Kapalı (Demo yedeği aktif)"},
+        {"Parametre": "PostgreSQL Bağlantısı", "Değer": "Açık" if services["postgres"] else "Kapalı (Demo yedeği aktif)"},
+        {"Parametre": "Yerel E5 Modeli (RAG-02)", "Değer": "Mevcut (models/multilingual-e5-small)" if services["e5_local"] else "Yok (Trigram RRF aktif)"},
+        {"Parametre": "MeMo LoRA Adapter", "Değer": "Hazır (Önbellekli)" if mem["adapter_ready"] else "Eğitilmedi"},
+        {"Parametre": "Geri Bildirim Havuzu", "Değer": f"{fb['total']} kayıt (👍 {fb['correct']} · 👎 {fb['incorrect']})"},
+        {"Parametre": "Sorgu Güvenlik Kapısı", "Değer": "SQLGlot + SQLite mode=ro + Tam Manuel Onay"},
+    ]))
+    if st.button("Oturumu Sıfırla"):
+        for k in list(st.session_state.keys()):
+            del st.session_state[k]
+        init_state()
+        st.rerun()
+
+
+PAGES: dict[str, Callable[[], None]] = {
+    "01 · Genel Bakış": overview,
+    "02 · Veri Kaynakları": data_sources,
+    "03 · Dosya Keşfi": file_discovery,
+    "04 · Veri Önizleme": data_preview,
+    "05 · Veri Temizleme": data_cleaning,
+    "06 · Şema Eşleme": schema_mapping,
+    "07 · Tablo İlişkileri": table_relations,
+    "08 · PostgreSQL Veri Merkezi": postgres_hub,
+    "09 · Knowledge Dataset Factory": knowledge_factory_page,
+    "10 · RAG Bilgi Merkezi": rag_center,
+    "11 · MeMo ve Context Builder 2.0": memo_and_cb2,
+    "12 · Türkçe Sorgu Laboratuvarı": query_lab,
+    "13 · Sorgu Akışı (L0–L9)": query_flow,
+    "14 · Analiz ve Raporlar": analysis_reports,
+    "15 · Benchmark ve 100 Sorgu Test Lab": benchmark_lab,
+    "16 · Sistem Durumu": system_status,
+}

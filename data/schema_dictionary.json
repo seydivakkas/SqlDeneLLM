@@ -1,0 +1,85 @@
+{
+  "schema": "lab",
+  "tables": {
+    "customers": {
+      "description": "Müşteri ana tablosu; her müşterinin benzersiz kimliğini, adını ve bulunduğu şehri saklar.",
+      "columns": {
+        "customer_id": {
+          "type": "INTEGER",
+          "description": "Müşteri birincil anahtarı (PK)."
+        },
+        "customer_name": {
+          "type": "TEXT",
+          "description": "Müşterinin tam adı veya ticari unvanı."
+        },
+        "city": {
+          "type": "TEXT",
+          "description": "Müşterinin kayıtlı olduğu şehir adı (ör. Trabzon, İstanbul, Ankara)."
+        }
+      }
+    },
+    "products": {
+      "description": "Ürün kataloğu tablosu; ürün kimliğini, adını ve birim maliyetini tutar.",
+      "columns": {
+        "product_id": {
+          "type": "INTEGER",
+          "description": "Ürün birincil anahtarı (PK)."
+        },
+        "product_name": {
+          "type": "TEXT",
+          "description": "Ürünün adı (ör. Laptop, Monitör, Klavye, Yazıcı)."
+        },
+        "unit_cost": {
+          "type": "NUMERIC(12,2)",
+          "description": "Ürünün birim maliyeti (TL); brüt kâr hesabında quantity ile çarpılır."
+        }
+      }
+    },
+    "orders": {
+      "description": "Sipariş başlık tablosu; siparişi veren müşteriyi, sipariş tarihini ve sipariş durumunu tutar.",
+      "columns": {
+        "order_id": {
+          "type": "INTEGER",
+          "description": "Sipariş birincil anahtarı (PK)."
+        },
+        "customer_id": {
+          "type": "INTEGER",
+          "description": "Siparişi veren müşterinin kimliği (FK -> customers.customer_id)."
+        },
+        "order_date": {
+          "type": "DATE",
+          "description": "Siparişin oluşturulduğu tarih (YYYY-AA-GG)."
+        },
+        "status": {
+          "type": "TEXT",
+          "description": "Sipariş durumu: 'completed' (tamamlandı), 'cancelled' (iptal), 'returned' (iade)."
+        }
+      }
+    },
+    "order_items": {
+      "description": "Sipariş satır kalemleri tablosu; her siparişteki ürün, adet ve net tutar bilgisini saklar.",
+      "columns": {
+        "item_id": {
+          "type": "INTEGER",
+          "description": "Sipariş kalemi birincil anahtarı (PK)."
+        },
+        "order_id": {
+          "type": "INTEGER",
+          "description": "Bağlı olduğu siparişin kimliği (FK -> orders.order_id)."
+        },
+        "product_id": {
+          "type": "INTEGER",
+          "description": "Satılan ürünün kimliği (FK -> products.product_id)."
+        },
+        "quantity": {
+          "type": "INTEGER",
+          "description": "Kalemdeki satılan ürün adedi."
+        },
+        "net_amount": {
+          "type": "NUMERIC(12,2)",
+          "description": "Kalemin KDV hariç net satış tutarı (ciro / hasılat)."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+[
+  {
+    "id": "E01",
+    "question": "Tamamlanan siparişlerin toplam cirosu kaç TL?",
+    "reference_sql": "SELECT SUM(oi.net_amount) AS toplam_ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id WHERE o.status = 'completed';"
+  },
+  {
+    "id": "E02",
+    "question": "Şehirlere göre tamamlanan sipariş cirosunu azalan sırada göster.",
+    "reference_sql": "SELECT c.city, SUM(oi.net_amount) AS ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id WHERE o.status = 'completed' GROUP BY c.city ORDER BY ciro DESC, c.city COLLATE \"C\";"
+  },
+  {
+    "id": "E03",
+    "question": "En çok ciro getiren ilk 3 ürünü listele.",
+    "reference_sql": "SELECT p.product_name, SUM(oi.net_amount) AS ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.products p ON p.product_id = oi.product_id WHERE o.status = 'completed' GROUP BY p.product_name ORDER BY ciro DESC, p.product_name COLLATE \"C\" LIMIT 3;"
+  }
+]

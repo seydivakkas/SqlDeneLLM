@@ -1,0 +1,23 @@
+[
+  {
+    "from_table": "orders",
+    "from_column": "customer_id",
+    "to_table": "customers",
+    "to_column": "customer_id",
+    "relationship": "N:1"
+  },
+  {
+    "from_table": "order_items",
+    "from_column": "order_id",
+    "to_table": "orders",
+    "to_column": "order_id",
+    "relationship": "N:1"
+  },
+  {
+    "from_table": "order_items",
+    "from_column": "product_id",
+    "to_table": "products",
+    "to_column": "product_id",
+    "relationship": "N:1"
+  }
+]

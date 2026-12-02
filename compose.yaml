@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: sqldene_postgres
+    environment:
+      POSTGRES_DB: sqldene
+      POSTGRES_USER: sqldene_admin
+      POSTGRES_PASSWORD: sqldene_dev_password
+    ports:
+      - "55432:5432"
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - sqldene_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sqldene_admin -d sqldene"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  sqldene_pgdata:

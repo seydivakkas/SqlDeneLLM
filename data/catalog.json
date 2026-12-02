@@ -1,0 +1,371 @@
+{
+  "schema": "lab",
+  "tables": {
+    "customers": {
+      "description": "Müşteri ana tablosu; her müşterinin benzersiz kimliğini, adını ve bulunduğu şehri saklar.",
+      "columns": {
+        "customer_id": {
+          "type": "INTEGER",
+          "description": "Müşteri birincil anahtarı (PK)."
+        },
+        "customer_name": {
+          "type": "TEXT",
+          "description": "Müşterinin tam adı veya ticari unvanı."
+        },
+        "city": {
+          "type": "TEXT",
+          "description": "Müşterinin kayıtlı olduğu şehir adı (ör. Trabzon, İstanbul, Ankara)."
+        }
+      }
+    },
+    "products": {
+      "description": "Ürün kataloğu tablosu; ürün kimliğini, adını ve birim maliyetini tutar.",
+      "columns": {
+        "product_id": {
+          "type": "INTEGER",
+          "description": "Ürün birincil anahtarı (PK)."
+        },
+        "product_name": {
+          "type": "TEXT",
+          "description": "Ürünün adı (ör. Laptop, Monitör, Klavye, Yazıcı)."
+        },
+        "unit_cost": {
+          "type": "NUMERIC(12,2)",
+          "description": "Ürünün birim maliyeti (TL); brüt kâr hesabında quantity ile çarpılır."
+        }
+      }
+    },
+    "orders": {
+      "description": "Sipariş başlık tablosu; siparişi veren müşteriyi, sipariş tarihini ve sipariş durumunu tutar.",
+      "columns": {
+        "order_id": {
+          "type": "INTEGER",
+          "description": "Sipariş birincil anahtarı (PK)."
+        },
+        "customer_id": {
+          "type": "INTEGER",
+          "description": "Siparişi veren müşterinin kimliği (FK -> customers.customer_id)."
+        },
+        "order_date": {
+          "type": "DATE",
+          "description": "Siparişin oluşturulduğu tarih (YYYY-AA-GG)."
+        },
+        "status": {
+          "type": "TEXT",
+          "description": "Sipariş durumu: 'completed' (tamamlandı), 'cancelled' (iptal), 'returned' (iade)."
+        }
+      }
+    },
+    "order_items": {
+      "description": "Sipariş satır kalemleri tablosu; her siparişteki ürün, adet ve net tutar bilgisini saklar.",
+      "columns": {
+        "item_id": {
+          "type": "INTEGER",
+          "description": "Sipariş kalemi birincil anahtarı (PK)."
+        },
+        "order_id": {
+          "type": "INTEGER",
+          "description": "Bağlı olduğu siparişin kimliği (FK -> orders.order_id)."
+        },
+        "product_id": {
+          "type": "INTEGER",
+          "description": "Satılan ürünün kimliği (FK -> products.product_id)."
+        },
+        "quantity": {
+          "type": "INTEGER",
+          "description": "Kalemdeki satılan ürün adedi."
+        },
+        "net_amount": {
+          "type": "NUMERIC(12,2)",
+          "description": "Kalemin KDV hariç net satış tutarı (ciro / hasılat)."
+        }
+      }
+    }
+  },
+  "foreign_keys": [
+    {
+      "from_table": "orders",
+      "from_column": "customer_id",
+      "to_table": "customers",
+      "to_column": "customer_id",
+      "relationship": "N:1"
+    },
+    {
+      "from_table": "order_items",
+      "from_column": "order_id",
+      "to_table": "orders",
+      "to_column": "order_id",
+      "relationship": "N:1"
+    },
+    {
+      "from_table": "order_items",
+      "from_column": "product_id",
+      "to_table": "products",
+      "to_column": "product_id",
+      "relationship": "N:1"
+    }
+  ],
+  "business_rules": [
+    {
+      "id": "R01",
+      "title": "Ciro Hesaplama Kuralı",
+      "rule": "Ciroya yalnızca status değeri 'completed' olan siparişlerin order_items.net_amount toplamı dahil edilir.",
+      "tables": [
+        "orders",
+        "order_items"
+      ]
+    },
+    {
+      "id": "R02",
+      "title": "İptal Sipariş Hariç Tutma",
+      "rule": "status = 'cancelled' olan siparişler ciro, brüt kâr, satış adedi ve aktif müşteri hesaplamalarına dahil edilmez.",
+      "tables": [
+        "orders"
+      ]
+    },
+    {
+      "id": "R03",
+      "title": "İade Sipariş Hariç Tutma",
+      "rule": "status = 'returned' olan iade edilmiş siparişler net ciro ve satış performans raporlarından hariç tutulur.",
+      "tables": [
+        "orders"
+      ]
+    },
+    {
+      "id": "R04",
+      "title": "Brüt Kâr Formülü",
+      "rule": "Brüt kâr, tamamlanan sipariş kalemleri için SUM(order_items.net_amount - order_items.quantity * products.unit_cost) formülüyle hesaplanır.",
+      "tables": [
+        "orders",
+        "order_items",
+        "products"
+      ]
+    },
+    {
+      "id": "R05",
+      "title": "Toplam Maliyet Hesabı",
+      "rule": "Toplam ürün maliyeti tamamlanan siparişlerde SUM(order_items.quantity * products.unit_cost) olarak hesaplanır.",
+      "tables": [
+        "orders",
+        "order_items",
+        "products"
+      ]
+    },
+    {
+      "id": "R06",
+      "title": "Satış Adedi Tanımı",
+      "rule": "Satılan ürün adedi tamamlanan sipariş kalemlerindeki order_items.quantity değerlerinin toplamıdır.",
+      "tables": [
+        "orders",
+        "order_items"
+      ]
+    },
+    {
+      "id": "R07",
+      "title": "Ortalama Sipariş Değeri (AOV)",
+      "rule": "Ortalama sipariş değeri, tamamlanan siparişlerin toplam net_amount değerinin benzersiz tamamlanan order_id sayısına bölünmesiyle bulunur.",
+      "tables": [
+        "orders",
+        "order_items"
+      ]
+    },
+    {
+      "id": "R08",
+      "title": "Kalem Başına Ortalama Ciro",
+      "rule": "Kalem başına ortalama satış tutarı, tamamlanan siparişlerde AVG(order_items.net_amount) ile hesaplanır ve iki ondalık basamağa yuvarlanır.",
+      "tables": [
+        "orders",
+        "order_items"
+      ]
+    },
+    {
+      "id": "R09",
+      "title": "KDV Hariç Net Tutar",
+      "rule": "order_items.net_amount alanı halihazırda KDV hariç net satış tutarıdır; ayrıca vergi düşülmez veya eklenmez.",
+      "tables": [
+        "order_items"
+      ]
+    },
+    {
+      "id": "R10",
+      "title": "Birim Fiyat Hesabı",
+      "rule": "Bir kalemin ortalama birim satış fiyatı net_amount / NULLIF(quantity, 0) şeklinde türetilir.",
+      "tables": [
+        "order_items"
+      ]
+    },
+    {
+      "id": "R11",
+      "title": "Şehir Bazlı Ciro Bağlantısı",
+      "rule": "Şehir bazlı raporlarda order_items -> orders -> customers yolu izlenir; gruplama customers.city üzerinden yapılır.",
+      "tables": [
+        "customers",
+        "orders",
+        "order_items"
+      ]
+    },
+    {
+      "id": "R12",
+      "title": "Ürün Bazlı Ciro Bağlantısı",
+      "rule": "Ürün bazlı raporlarda order_items -> products ve durum filtresi için order_items -> orders bağlantısı kurulur.",
+      "tables": [
+        "products",
+        "orders",
+        "order_items"
+      ]
+    },
+    {
+      "id": "R13",
+      "title": "Tarih Aralığı Standardı",
+      "rule": "Aylık veya dönemlik tarih filtrelerinde yarı-açık aralık (order_date >= DATE 'YYYY-MM-01' AND order_date < DATE 'YYYY-MM+1-01') kullanılır.",
+      "tables": [
+        "orders"
+      ]
+    },
+    {
+      "id": "R14",
+      "title": "Aylık Gruplama Biçimi",
+      "rule": "Aylık trend sorgularında dönem etiketi TO_CHAR(orders.order_date, 'YYYY-MM') ile üretilir ve kronolojik sıralanır.",
+      "tables": [
+        "orders"
+      ]
+    },
+    {
+      "id": "R15",
+      "title": "Top-N Eşitlik Bozma Kuralı",
+      "rule": "İlk-N sıralamalarında ciro veya adet eşitliği olduğunda ikincil sıralama anahtarı olarak ad sütunu COLLATE \"C\" artan sırada kullanılır.",
+      "tables": [
+        "customers",
+        "products"
+      ]
+    },
+    {
+      "id": "R16",
+      "title": "Aktif Müşteri Tanımı",
+      "rule": "Aktif müşteri, ilgili dönemde en az bir 'completed' statüsünde siparişi bulunan müşteridir.",
+      "tables": [
+        "customers",
+        "orders"
+      ]
+    },
+    {
+      "id": "R17",
+      "title": "Tekrarlayan Müşteri Kuralı",
+      "rule": "Tekrarlayan müşteri, toplam tamamlanan sipariş sayısı COUNT(DISTINCT order_id) > 1 olan müşteridir.",
+      "tables": [
+        "customers",
+        "orders"
+      ]
+    },
+    {
+      "id": "R18",
+      "title": "Brüt Kâr Marjı Yüzdesi",
+      "rule": "Brüt kâr marjı (%) = ROUND(100.0 * SUM(net_amount - quantity * unit_cost) / NULLIF(SUM(net_amount), 0), 2).",
+      "tables": [
+        "order_items",
+        "products",
+        "orders"
+      ]
+    },
+    {
+      "id": "R19",
+      "title": "İptal Oranı Hesabı",
+      "rule": "Sipariş iptal oranı, status = 'cancelled' sipariş sayısının tüm sipariş sayısına oranıdır.",
+      "tables": [
+        "orders"
+      ]
+    },
+    {
+      "id": "R20",
+      "title": "İade Oranı Hesabı",
+      "rule": "Sipariş iade oranı, status = 'returned' sipariş sayısının tüm sipariş sayısına oranıdır.",
+      "tables": [
+        "orders"
+      ]
+    },
+    {
+      "id": "R21",
+      "title": "Müşteri Sayısı Tekilliği",
+      "rule": "Sipariş tablosu üzerinden müşteri sayılırken mutlaka COUNT(DISTINCT orders.customer_id) kullanılır.",
+      "tables": [
+        "orders"
+      ]
+    },
+    {
+      "id": "R22",
+      "title": "Şema Öneki Zorunluluğu",
+      "rule": "Tüm SQL sorgularında tablolar lab.<tablo_adi> şema önekiyle yazılır (ör. lab.orders).",
+      "tables": [
+        "customers",
+        "products",
+        "orders",
+        "order_items"
+      ]
+    },
+    {
+      "id": "R23",
+      "title": "Salt Okunur Sorgu Politikası",
+      "rule": "Sistem yalnızca SELECT ve WITH ... SELECT sorgularına izin verir; INSERT, UPDATE, DELETE, DROP ve DDL yasaktır.",
+      "tables": []
+    },
+    {
+      "id": "R24",
+      "title": "Satır Sınırı Kuralı",
+      "rule": "Liste sorguları en fazla 1000 satır döndürür; büyük sonuçlarda LIMIT kullanılması önerilir.",
+      "tables": []
+    },
+    {
+      "id": "R25",
+      "title": "Türkçe Şehir Adı Eşleşmesi",
+      "rule": "Şehir filtreleri büyük/küçük harf ve Türkçe karakter duyarlıdır ('İstanbul', 'İzmir', 'Trabzon', 'Gaziantep', 'Ankara', 'Bursa', 'Samsun', 'Erzurum').",
+      "tables": [
+        "customers"
+      ]
+    },
+    {
+      "id": "R26",
+      "title": "HAVING Eşik Filtresi",
+      "rule": "Toplam adet veya ciro eşiğine göre ürün/müşteri filtrelemede WHERE değil HAVING SUM(...) koşulu kullanılır.",
+      "tables": [
+        "order_items"
+      ]
+    },
+    {
+      "id": "R27",
+      "title": "Pencere Sıralama Fonksiyonu",
+      "rule": "Şehir veya ürün sıralamalarında sıra numarası istendiğinde CTE içinde toplama yapılıp ROW_NUMBER() OVER (ORDER BY ...) uygulanır.",
+      "tables": [
+        "customers",
+        "products",
+        "order_items"
+      ]
+    },
+    {
+      "id": "R28",
+      "title": "Boş Sonuç Geçerliliği",
+      "rule": "Kayıt bulunmayan bir şehir veya tarih filtresi hata değildir; boş sonuç kümesi (NO_DATA) olarak raporlanır.",
+      "tables": [
+        "customers",
+        "orders"
+      ]
+    },
+    {
+      "id": "R29",
+      "title": "Sepet Büyüklüğü Tanımı",
+      "rule": "Sipariş başına ortalama ürün adedi SUM(quantity) / COUNT(DISTINCT orders.order_id) olarak hesaplanır.",
+      "tables": [
+        "orders",
+        "order_items"
+      ]
+    },
+    {
+      "id": "R30",
+      "title": "Maliyet Negatif Olamaz",
+      "rule": "products.unit_cost ve order_items.net_amount sıfır veya pozitif değerlerdir; kâr negatif çıkarsa zarar olarak yorumlanır.",
+      "tables": [
+        "products",
+        "order_items"
+      ]
+    }
+  ]
+}
