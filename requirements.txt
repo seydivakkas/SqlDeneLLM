@@ -3,3 +3,4 @@ sqlglot>=26,<31
 sentence-transformers>=3,<6
 streamlit>=1.40,<2
 pytest>=8,<10
+graphviz>=0.20,<1

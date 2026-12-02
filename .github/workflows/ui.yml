@@ -1,0 +1,21 @@
+name: Streamlit UI acceptance
+on:
+  push:
+    paths: ['app.py', 'ui/**', 'ui_tests/**', '.github/workflows/ui.yml']
+  pull_request:
+    paths: ['app.py', 'ui/**', 'ui_tests/**', '.github/workflows/ui.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  pages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'streamlit>=1.40,<2' 'sqlglot>=26,<31' graphviz pytest
+      - run: python -m compileall -q app.py ui
+      - run: python -m pytest -q ui_tests

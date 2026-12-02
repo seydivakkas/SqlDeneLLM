@@ -95,3 +95,6 @@ python -m sqldene.evaluate --mode memo
 
 Yerel Python çekirdek testleri çalıştırıldı. Gerçek PostgreSQL, Qwen, E5 ve MeMo eğitimi bu teslim ortamında çalıştırılmadı. `docs/STATUS.md` ayrıntılı kabul durumunu içerir. Bu deney deposu ana TRSQL koduna bağımlı değildir.
 
+## 12 sayfalı laboratuvar arayüzü
+
+`python -m streamlit run app.py` ile Dashboard, Veri Setleri, Şema Sözlüğü, Türkçe Sözlük, E5, FK Graph, Few-Shot, MeMo, Text-to-SQL, Benchmark Runner, Error Analysis ve Comparison Dashboard ekranlarına erişilir. [Arayüz rehberi](docs/UI.md). Model ve DB gerektirmeyen sayfa kabul testleri ayrı GitHub Actions workflow'unda çalışır. Arayüz private GitHub reposunda kaynak kod olarak bulunur; canlı host değildir.
