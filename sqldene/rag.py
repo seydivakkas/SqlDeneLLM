@@ -2,14 +2,15 @@ import json
 import math
 import os
 import re
-from collections import Counter, deque
+from collections import Counter, deque, OrderedDict
+from .knowledge import enrich_catalog, query_links, expand_query
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def catalog():
-    return json.loads((ROOT / 'data/catalog.json').read_text(encoding='utf-8'))
+    return enrich_catalog(json.loads((ROOT / 'data/catalog.json').read_text(encoding='utf-8')))
 
 
 def tokens(text):
@@ -47,65 +48,93 @@ class Hybrid:
     def __init__(self, model_path=None, demo=False):
         self.demo = demo
         self.model = None
+        self._passages = OrderedDict()
+        self._queries = OrderedDict()
+        self.cache_hits = 0
+        self.cache_misses = 0
         if not demo:
             from sentence_transformers import SentenceTransformer
             path = Path(model_path or os.environ.get('E5_PATH', 'models/multilingual-e5-small'))
             if not path.is_dir(): raise RuntimeError('Yerel E5 modeli bulunamadı: '+str(path))
             self.model = SentenceTransformer(str(path), device='cpu', local_files_only=True, trust_remote_code=False)
 
-    def rank(self, query, texts):
+    def _cached(self, cache, key, compute, limit=64):
+        if key in cache:
+            self.cache_hits += 1
+            cache.move_to_end(key)
+            return cache[key]
+        self.cache_misses += 1
+        value = compute()
+        cache[key] = value
+        if len(cache)>limit: cache.popitem(last=False)
+        return value
+
+    def scores(self, query, texts):
         if not texts: return []
-        lex = bm25(query, texts)
+        expanded=expand_query(query)
+        lex = bm25(expanded, texts)
         if self.demo:
             sem = [cosine(grams(query), grams(t)) for t in texts]
         else:
-            v = self.model.encode(['query: '+query]+['passage: '+t for t in texts], normalize_embeddings=True)
-            sem = (v[1:] @ v[0]).tolist()
-        scores = [0.0]*len(texts)
-        for values in (lex, sem):
-            for rank, i in enumerate(sorted(range(len(texts)), key=lambda i: (-values[i],i)), 1):
-                if values[i] > 0: scores[i] += 1/(60+rank)
-        return sorted(range(len(texts)), key=lambda i:(-scores[i],i))
+            passages=tuple(texts)
+            pv=self._cached(self._passages,passages,lambda:self.model.encode(['passage: '+t for t in passages],normalize_embeddings=True))
+            qv=self._cached(self._queries,query,lambda:self.model.encode(['query: '+query],normalize_embeddings=True)[0],limit=256)
+            sem=(pv @ qv).tolist()
+        scores=[0.0]*len(texts)
+        ranks=[]
+        for values in (lex,sem):
+            order=sorted(range(len(texts)),key=lambda i:(-values[i],i))
+            rankmap={i:rank for rank,i in enumerate(order,1)}
+            ranks.append(rankmap)
+            for i in order:
+                if values[i]>0: scores[i]+=1/(60+rankmap[i])
+        return [{'index':i,'bm25':lex[i],'semantic':sem[i],'rrf':scores[i],'bm25_rank':ranks[0][i],'semantic_rank':ranks[1][i]} for i in sorted(range(len(texts)),key=lambda i:(-scores[i],i))]
+
+    def rank(self, query, texts):
+        return [x['index'] for x in self.scores(query,texts)]
+
+    def cache_info(self):
+        return {'hits':self.cache_hits,'misses':self.cache_misses,'passage_batches':len(self._passages),'queries':len(self._queries)}
+
+    def clear_cache(self):
+        self._passages.clear(); self._queries.clear(); self.cache_hits=0; self.cache_misses=0
 
 
 def graph_expand(selected, edges):
-    selected = list(dict.fromkeys(selected))
-    if not selected: return []
-    adjacency = {}
-    for a, _, b, _ in edges:
-        adjacency.setdefault(a, []).append(b)
-        adjacency.setdefault(b, []).append(a)
-    included = set(selected)
-    for target in selected[1:]:
-        queue = deque([(selected[0], [selected[0]])]); seen = {selected[0]}
-        while queue:
-            node, path = queue.popleft()
-            if node == target:
-                included.update(path); break
-            for nxt in sorted(adjacency.get(node, [])):
-                if nxt not in seen: seen.add(nxt); queue.append((nxt,path+[nxt]))
-    return sorted(included)
+    from .fk_graph import connection_plan
+    return connection_plan(selected,edges)['tables']
 
 
 def retrieve(question, data, retriever, mode='rag', top_k=2):
-    names = list(data['tables'])
-    texts = [n+' '+data['tables'][n]['description']+' '+' '.join(k+' '+v for k,v in data['tables'][n]['columns'].items()) for n in names]
-    if mode == 'base':
-        return {'schema': data['tables'], 'foreign_keys':data['edges'], 'linked_columns':[], 'rules':[], 'examples':[], 'seeds':names}
-    linked = []
-    column_texts = [(n,c,n+' '+c+' '+desc) for n in names for c,desc in data['tables'][n]['columns'].items()]
+    from .context import build_context
+    from .fk_graph import connection_plan
+    names=list(data['tables'])
+    if mode=='base':
+        return {'schema':data['tables'],'foreign_keys':data['edges'],'linked_columns':[],'rules':[],'examples':[],'seeds':names}
+    if retriever is None: raise ValueError('RAG retriever gerekli.')
+    texts=[n+' '+data['tables'][n]['description']+' '+' '.join(k+' '+v for k,v in data['tables'][n]['columns'].items()) for n in names]
+    column_texts=[(n,c,n+' '+c+' '+desc) for n in names for c,desc in data['tables'][n]['columns'].items()]
+    links=query_links(question)
+    linked=[]
+    exact_tables=[]
+    for link in links:
+        target=link['target'].split('=')[0]
+        parts=target.split('.')
+        if parts[0] in names:
+            exact_tables.append(parts[0])
+            if len(parts)==2 and parts[1] in data['tables'][parts[0]]['columns']:
+                linked.append(parts)
+        elif target=='BR03': exact_tables.append('orders')
+        elif target=='BR17': exact_tables.extend(['customers','orders'])
     for i in retriever.rank(question,[t[2] for t in column_texts])[:4]:
         linked.append(list(column_texts[i][:2]))
-    seeds = [names[i] for i in retriever.rank(question,texts)[:top_k]]
-    chosen = graph_expand(seeds,data['edges'])
-    # Sales rules require orders as well as order_items, even if not in the top-k.
-    if 'order_items' in chosen and 'orders' in names: chosen = graph_expand(chosen+['orders'],data['edges'])
-    rules = data['rules']
-    examples = data['examples']
-    # Only show examples whose referenced tables are available in the context.
-    examples = [e for e in examples if set(re.findall(r'\blab\.(\w+)', e['sql'])).issubset(chosen)]
-    return {'schema':{n:data['tables'][n] for n in chosen}, 'seeds':seeds,
-            'linked_columns':[x for x in linked if x[0] in chosen],
-            'foreign_keys':[e for e in data['edges'] if e[0] in chosen and e[2] in chosen],
-            'rules':[rules[i] for i in retriever.rank(question,[r['question']+' '+r['answer'] for r in rules])[:2]],
-            'examples':[examples[i] for i in retriever.rank(question,[r['question'] for r in examples])[:2]]}
+    linked=list(dict.fromkeys(tuple(x) for x in linked))
+    seeds=list(dict.fromkeys(exact_tables+[names[i] for i in retriever.rank(question,texts)[:top_k]]))
+    if 'order_items' in seeds and 'orders' in names: seeds.append('orders')
+    plan=connection_plan(seeds,data['edges'])
+    chosen=plan['tables']
+    rules=data['rules']; examples=data['examples']
+    examples=[e for e in examples if set(re.findall(r'\blab\.(\w+)',e['sql'])).issubset(chosen)]
+    return build_context(data,chosen,seeds,linked,plan,
+        [rules[i] for i in retriever.rank(question,[r['question']+' '+r['answer'] for r in rules])[:3]],
+        [examples[i] for i in retriever.rank(question,[r['question'] for r in examples])[:3]])

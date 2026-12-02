@@ -8,8 +8,12 @@
 - MeMo QA, modelin gerçekten ürettiği yanıtı sıkı normalize exact-match ile ölçer; anlamsal olarak doğru farklı ifade de FAIL olabilir. Tahminler ve adapter SHA-256 saklanır. E2 için 52 gerçek bellek yanıtı ayrı süreçte üretilir; SQL modeline yalnızca bu yanıt ile RAG şema/örnek bilgisi gider, kaynak iş kuralları gönderilmez. Few-shot örnekleri iş kurallarını içerebildiğinden E2 farkı tek başına saf bellek katkısı değildir.
 - JSON hata kategorileri: oracle, retrieval, model, syntax, validator, permission, unknown table/column, timeout, execution ve result mismatch. Yanlış sonucun gerçek nedenini otomatik kategoriden çıkarsamayın.
 - Report job: actual JSON -> summary.md, summary.json ve accuracy.svg. Eksik deney = NOT RUN / BLOCKED. E0/E1/E2 tamamlanmadan üçlü sonuç iddiası yok.
-- Push üzerinde `[full-benchmark]` ve `[memo-cpu]` commit etiketleri bu kapsamlı deneyi başlatır; normal push smoke ile sınırlıdır. Manuel Actions > Run workflow seçenekleri de vardır. GitHub dakika kotasını tüketebilir. Ücretli LLM API yok.
+- Workflow yalnızca manuel Actions > Run workflow ile başlatılır; full/none/smoke ve memo_cpu seçenekleri korunur. GitHub dakika kotasını tüketebilir. Ücretli LLM API yok.
 - Oracle hatasında model aşaması çalışmaz. Gold SQL hiçbir zaman LLM prompt'una verilmez. Model sonuçları başarısız olsa bile ölçüm olarak raporlanır.
 - Ana SorguMuhendisim_TRSQL deposu değiştirilmez.
 
 İlk run 46898891028: 32/80 referans PASS, 48 ORACLE_ERROR, model SKIPPED. AND/OR AST sınıflandırması düzeltmesi ile 40 Gold SQL regresyonu eklendi. Yeni CI sonucu doğrulanmadan giderildi sayılmaz.
+
+## v3 notu
+
+RAG veri sözlüğü, cache, prompt ve few-shot koleksiyonu değişmiştir. Önceki benchmark ölçümleri eski commit'e aittir; v3 sonuçları değildir. UI isteğe bağlı tek onarım kullanırken benchmark tek üretim ile çalışır. Yeni ölçümler kullanıcı tarafından başlatılacaktır.

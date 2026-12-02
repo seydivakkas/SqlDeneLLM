@@ -98,3 +98,7 @@ Yerel Python çekirdek testleri çalıştırıldı. Gerçek PostgreSQL, Qwen, E5
 ## 12 sayfalı laboratuvar arayüzü
 
 `python -m streamlit run app.py` ile Dashboard, Veri Setleri, Şema Sözlüğü, Türkçe Sözlük, E5, FK Graph, Few-Shot, MeMo, Text-to-SQL, Benchmark Runner, Error Analysis ve Comparison Dashboard ekranlarına erişilir. [Arayüz rehberi](docs/UI.md). Model ve DB gerektirmeyen sayfa kabul testleri ayrı GitHub Actions workflow'unda çalışır. Arayüz private GitHub reposunda kaynak kod olarak bulunur; canlı host değildir.
+
+## Özellik geliştirme v3 (manuel test dönemi)
+
+Schema Dictionary (15 sütun), Türkçe sözlük (200 eşleştirme), E5 bellek içi cache, FK planı, 60 aday few-shot, Context Builder, Qwen doğrulama onarımı ve MeMo yönetimi eklendi. [Geliştirme durumu](docs/DEVELOPMENT_V3.md) · [TRSQL aktarım rehberi](docs/TRSQL_INTEGRATION.md). Testler otomatik tetiklenmez; GitHub Actions > Run workflow ile veya yerel komutlarla kullanıcı başlatır. Yeni özelliklerin gerçek kabulü henüz yapılmadı.

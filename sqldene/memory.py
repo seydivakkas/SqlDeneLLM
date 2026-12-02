@@ -2,6 +2,8 @@
 import argparse
 import gc
 import random
+import hashlib
+from datetime import datetime,timezone
 from functools import lru_cache
 import json
 import os
@@ -56,11 +58,15 @@ def train(epochs,device='cuda'):
             if step % 10 == 0: print(f'epoch={epoch+1} step={step}/{len(qa)} loss={loss.item():.4f}',flush=True)
         print(f'Epoch {epoch+1}: loss={sum(losses)/len(losses):.4f}')
     model.save_pretrained(str(ADAPTER)); tokenizer.save_pretrained(str(ADAPTER))
+    weight=ADAPTER/'adapter_model.safetensors'
+    manifest={'base':'Qwen/Qwen3.5-2B','epochs':epochs,'device':device,'qa_count':len(qa),'qa_sha256':hashlib.sha256(qa_path.read_bytes()).hexdigest(),'adapter_sha256':hashlib.sha256(weight.read_bytes()).hexdigest() if weight.is_file() else None,'trained_at':datetime.now(timezone.utc).isoformat(),'evaluation':'NOT RUN'}
+    (ADAPTER/'training_manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
+    recall_model.cache_clear()
     print('Adapter kaydedildi. Öğrenme başarısı henüz doğrulanmadı.')
 
 
 @lru_cache(maxsize=1)
-def recall_model():
+def recall_model(version=None):
     import torch
     from peft import PeftModel
     if not (ADAPTER/'adapter_config.json').is_file(): raise RuntimeError('Eğitilmiş MeMo adapter yok. Önce eğitim gerekli.')
@@ -72,7 +78,7 @@ def recall_model():
 
 def recall(question):
     import torch
-    tokenizer,model=recall_model()
+    tokenizer,model=recall_model((ADAPTER/'adapter_config.json').stat().st_mtime_ns)
     inputs=tokenizer(prompt(tokenizer,question),return_tensors='pt',add_special_tokens=False)
     with torch.inference_mode():
         result=model.generate(**inputs,max_new_tokens=128,do_sample=False,pad_token_id=tokenizer.eos_token_id)

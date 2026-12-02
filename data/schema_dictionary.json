@@ -1,0 +1,148 @@
+{
+  "schema": "lab",
+  "tables": {
+    "customers": {
+      "description": "müşteri alıcı kişi firma şehir il",
+      "columns": {
+        "id": {
+          "type": "integer",
+          "description_tr": "Müşteri kimliği",
+          "key": "PK",
+          "unit": null,
+          "aggregation": null,
+          "values": []
+        },
+        "name": {
+          "type": "text",
+          "description_tr": "Müşteri adı",
+          "key": null,
+          "unit": null,
+          "aggregation": null,
+          "values": []
+        },
+        "city": {
+          "type": "text",
+          "description_tr": "Kayıtlı müşteri şehri",
+          "key": null,
+          "unit": null,
+          "aggregation": null,
+          "values": []
+        }
+      }
+    },
+    "products": {
+      "description": "ürün mal kategori stok kalem",
+      "columns": {
+        "id": {
+          "type": "integer",
+          "description_tr": "Ürün kimliği",
+          "key": "PK",
+          "unit": null,
+          "aggregation": null,
+          "values": []
+        },
+        "name": {
+          "type": "text",
+          "description_tr": "Ürün adı",
+          "key": null,
+          "unit": null,
+          "aggregation": null,
+          "values": []
+        },
+        "category": {
+          "type": "text",
+          "description_tr": "Ürün kategorisi",
+          "key": null,
+          "unit": null,
+          "aggregation": null,
+          "values": []
+        }
+      }
+    },
+    "orders": {
+      "description": "sipariş satış işlem tarih iptal tamamlandı",
+      "columns": {
+        "id": {
+          "type": "integer",
+          "description_tr": "Sipariş kimliği",
+          "key": "PK",
+          "unit": null,
+          "aggregation": null,
+          "values": []
+        },
+        "customer_id": {
+          "type": "integer",
+          "description_tr": "Müşteri kimliği",
+          "key": "FK",
+          "unit": null,
+          "aggregation": null,
+          "values": []
+        },
+        "order_date": {
+          "type": "date",
+          "description_tr": "Sipariş tarihi",
+          "key": null,
+          "unit": null,
+          "aggregation": null,
+          "values": []
+        },
+        "status": {
+          "type": "text",
+          "description_tr": "Sipariş durumu",
+          "key": null,
+          "unit": null,
+          "aggregation": null,
+          "values": [
+            "completed",
+            "cancelled"
+          ]
+        }
+      }
+    },
+    "order_items": {
+      "description": "sipariş kalemi ciro hasılat gelir net satış tutarı ürün adet miktar",
+      "columns": {
+        "id": {
+          "type": "integer",
+          "description_tr": "Sipariş kalemi kimliği",
+          "key": "PK",
+          "unit": null,
+          "aggregation": null,
+          "values": []
+        },
+        "order_id": {
+          "type": "integer",
+          "description_tr": "Sipariş kimliği",
+          "key": "FK",
+          "unit": null,
+          "aggregation": null,
+          "values": []
+        },
+        "product_id": {
+          "type": "integer",
+          "description_tr": "Ürün kimliği",
+          "key": "FK",
+          "unit": null,
+          "aggregation": null,
+          "values": []
+        },
+        "quantity": {
+          "type": "integer",
+          "description_tr": "Satılan ürün miktarı",
+          "key": null,
+          "unit": "adet",
+          "aggregation": "SUM",
+          "values": []
+        },
+        "net_amount": {
+          "type": "numeric",
+          "description_tr": "Kalemin toplam net satış tutarı; tekrar adet ile çarpılmaz",
+          "key": null,
+          "unit": "TRY",
+          "aggregation": "SUM",
+          "values": []
+        }
+      }
+    }
+  }
+}

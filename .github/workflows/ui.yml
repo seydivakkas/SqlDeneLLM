@@ -1,9 +1,5 @@
 name: Streamlit UI acceptance
 on:
-  push:
-    paths: ['app.py', 'ui/**', 'ui_tests/**', '.github/workflows/ui.yml']
-  pull_request:
-    paths: ['app.py', 'ui/**', 'ui_tests/**', '.github/workflows/ui.yml']
   workflow_dispatch:
 permissions:
   contents: read

@@ -1,8 +1,5 @@
 name: Synthetic PostgreSQL benchmark
 on:
-  push:
-    branches: [main]
-    paths: ['benchmark/**', 'sqldene/**', 'db/**', 'data/**', 'tests/**', 'compose.yaml', '.github/workflows/benchmark.yml']
   workflow_dispatch:
     inputs:
       model_scope:

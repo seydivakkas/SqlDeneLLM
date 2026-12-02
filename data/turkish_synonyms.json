@@ -1,0 +1,1002 @@
+[
+  {
+    "term": "müşteri",
+    "target": "customers",
+    "kind": "entity"
+  },
+  {
+    "term": "alıcı",
+    "target": "customers",
+    "kind": "entity"
+  },
+  {
+    "term": "müşteri kaydı",
+    "target": "customers",
+    "kind": "entity"
+  },
+  {
+    "term": "müşteri listesi",
+    "target": "customers",
+    "kind": "entity"
+  },
+  {
+    "term": "alıcı listesi",
+    "target": "customers",
+    "kind": "entity"
+  },
+  {
+    "term": "kayıtlı müşteri",
+    "target": "customers",
+    "kind": "entity"
+  },
+  {
+    "term": "kayıtlı alıcı",
+    "target": "customers",
+    "kind": "entity"
+  },
+  {
+    "term": "müşteriler",
+    "target": "customers",
+    "kind": "entity"
+  },
+  {
+    "term": "alıcılar",
+    "target": "customers",
+    "kind": "entity"
+  },
+  {
+    "term": "müşteri kitlesi",
+    "target": "customers",
+    "kind": "entity"
+  },
+  {
+    "term": "müşteri kimliği",
+    "target": "customers.id",
+    "kind": "column"
+  },
+  {
+    "term": "müşteri numarası",
+    "target": "customers.id",
+    "kind": "column"
+  },
+  {
+    "term": "müşteri id",
+    "target": "customers.id",
+    "kind": "column"
+  },
+  {
+    "term": "alıcı kimliği",
+    "target": "customers.id",
+    "kind": "column"
+  },
+  {
+    "term": "alıcı numarası",
+    "target": "customers.id",
+    "kind": "column"
+  },
+  {
+    "term": "müşteri kodu",
+    "target": "customers.id",
+    "kind": "column"
+  },
+  {
+    "term": "müşteri anahtarı",
+    "target": "customers.id",
+    "kind": "column"
+  },
+  {
+    "term": "müşteri kayıt numarası",
+    "target": "customers.id",
+    "kind": "column"
+  },
+  {
+    "term": "benzersiz müşteri kimliği",
+    "target": "customers.id",
+    "kind": "column"
+  },
+  {
+    "term": "alıcı kodu",
+    "target": "customers.id",
+    "kind": "column"
+  },
+  {
+    "term": "müşteri adı",
+    "target": "customers.name",
+    "kind": "column"
+  },
+  {
+    "term": "müşteri ismi",
+    "target": "customers.name",
+    "kind": "column"
+  },
+  {
+    "term": "alıcı adı",
+    "target": "customers.name",
+    "kind": "column"
+  },
+  {
+    "term": "alıcı ismi",
+    "target": "customers.name",
+    "kind": "column"
+  },
+  {
+    "term": "müşterinin adı",
+    "target": "customers.name",
+    "kind": "column"
+  },
+  {
+    "term": "müşterinin ismi",
+    "target": "customers.name",
+    "kind": "column"
+  },
+  {
+    "term": "alıcının adı",
+    "target": "customers.name",
+    "kind": "column"
+  },
+  {
+    "term": "alıcının ismi",
+    "target": "customers.name",
+    "kind": "column"
+  },
+  {
+    "term": "müşteri adları",
+    "target": "customers.name",
+    "kind": "column"
+  },
+  {
+    "term": "alıcı adları",
+    "target": "customers.name",
+    "kind": "column"
+  },
+  {
+    "term": "şehir",
+    "target": "customers.city",
+    "kind": "column"
+  },
+  {
+    "term": "il",
+    "target": "customers.city",
+    "kind": "column"
+  },
+  {
+    "term": "müşteri şehri",
+    "target": "customers.city",
+    "kind": "column"
+  },
+  {
+    "term": "müşteri ili",
+    "target": "customers.city",
+    "kind": "column"
+  },
+  {
+    "term": "alıcı şehri",
+    "target": "customers.city",
+    "kind": "column"
+  },
+  {
+    "term": "alıcı ili",
+    "target": "customers.city",
+    "kind": "column"
+  },
+  {
+    "term": "kayıtlı şehir",
+    "target": "customers.city",
+    "kind": "column"
+  },
+  {
+    "term": "kayıtlı il",
+    "target": "customers.city",
+    "kind": "column"
+  },
+  {
+    "term": "müşterinin şehri",
+    "target": "customers.city",
+    "kind": "column"
+  },
+  {
+    "term": "müşterinin ili",
+    "target": "customers.city",
+    "kind": "column"
+  },
+  {
+    "term": "ürün",
+    "target": "products",
+    "kind": "entity"
+  },
+  {
+    "term": "mal",
+    "target": "products",
+    "kind": "entity"
+  },
+  {
+    "term": "katalog ürünü",
+    "target": "products",
+    "kind": "entity"
+  },
+  {
+    "term": "katalog kalemi",
+    "target": "products",
+    "kind": "entity"
+  },
+  {
+    "term": "ürün kaydı",
+    "target": "products",
+    "kind": "entity"
+  },
+  {
+    "term": "ürün listesi",
+    "target": "products",
+    "kind": "entity"
+  },
+  {
+    "term": "ürünler",
+    "target": "products",
+    "kind": "entity"
+  },
+  {
+    "term": "mallar",
+    "target": "products",
+    "kind": "entity"
+  },
+  {
+    "term": "ürün kataloğu",
+    "target": "products",
+    "kind": "entity"
+  },
+  {
+    "term": "katalogdaki ürün",
+    "target": "products",
+    "kind": "entity"
+  },
+  {
+    "term": "ürün kimliği",
+    "target": "products.id",
+    "kind": "column"
+  },
+  {
+    "term": "ürün numarası",
+    "target": "products.id",
+    "kind": "column"
+  },
+  {
+    "term": "ürün id",
+    "target": "products.id",
+    "kind": "column"
+  },
+  {
+    "term": "mal kimliği",
+    "target": "products.id",
+    "kind": "column"
+  },
+  {
+    "term": "mal numarası",
+    "target": "products.id",
+    "kind": "column"
+  },
+  {
+    "term": "ürün kodu",
+    "target": "products.id",
+    "kind": "column"
+  },
+  {
+    "term": "ürün anahtarı",
+    "target": "products.id",
+    "kind": "column"
+  },
+  {
+    "term": "ürün kayıt numarası",
+    "target": "products.id",
+    "kind": "column"
+  },
+  {
+    "term": "benzersiz ürün kimliği",
+    "target": "products.id",
+    "kind": "column"
+  },
+  {
+    "term": "mal kodu",
+    "target": "products.id",
+    "kind": "column"
+  },
+  {
+    "term": "ürün adı",
+    "target": "products.name",
+    "kind": "column"
+  },
+  {
+    "term": "ürün ismi",
+    "target": "products.name",
+    "kind": "column"
+  },
+  {
+    "term": "mal adı",
+    "target": "products.name",
+    "kind": "column"
+  },
+  {
+    "term": "mal ismi",
+    "target": "products.name",
+    "kind": "column"
+  },
+  {
+    "term": "ürünün adı",
+    "target": "products.name",
+    "kind": "column"
+  },
+  {
+    "term": "ürünün ismi",
+    "target": "products.name",
+    "kind": "column"
+  },
+  {
+    "term": "malın adı",
+    "target": "products.name",
+    "kind": "column"
+  },
+  {
+    "term": "malın ismi",
+    "target": "products.name",
+    "kind": "column"
+  },
+  {
+    "term": "ürün adları",
+    "target": "products.name",
+    "kind": "column"
+  },
+  {
+    "term": "mal adları",
+    "target": "products.name",
+    "kind": "column"
+  },
+  {
+    "term": "kategori",
+    "target": "products.category",
+    "kind": "column"
+  },
+  {
+    "term": "ürün kategorisi",
+    "target": "products.category",
+    "kind": "column"
+  },
+  {
+    "term": "ürün sınıfı",
+    "target": "products.category",
+    "kind": "column"
+  },
+  {
+    "term": "mal kategorisi",
+    "target": "products.category",
+    "kind": "column"
+  },
+  {
+    "term": "mal sınıfı",
+    "target": "products.category",
+    "kind": "column"
+  },
+  {
+    "term": "katalog kategorisi",
+    "target": "products.category",
+    "kind": "column"
+  },
+  {
+    "term": "katalog sınıfı",
+    "target": "products.category",
+    "kind": "column"
+  },
+  {
+    "term": "ürün kategorileri",
+    "target": "products.category",
+    "kind": "column"
+  },
+  {
+    "term": "kategori adı",
+    "target": "products.category",
+    "kind": "column"
+  },
+  {
+    "term": "ürünün kategorisi",
+    "target": "products.category",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş",
+    "target": "orders",
+    "kind": "entity"
+  },
+  {
+    "term": "siparişler",
+    "target": "orders",
+    "kind": "entity"
+  },
+  {
+    "term": "sipariş kaydı",
+    "target": "orders",
+    "kind": "entity"
+  },
+  {
+    "term": "sipariş kayıtları",
+    "target": "orders",
+    "kind": "entity"
+  },
+  {
+    "term": "sipariş listesi",
+    "target": "orders",
+    "kind": "entity"
+  },
+  {
+    "term": "müşteri siparişi",
+    "target": "orders",
+    "kind": "entity"
+  },
+  {
+    "term": "alışveriş kaydı",
+    "target": "orders",
+    "kind": "entity"
+  },
+  {
+    "term": "sipariş işlemi",
+    "target": "orders",
+    "kind": "entity"
+  },
+  {
+    "term": "müşterinin siparişleri",
+    "target": "orders",
+    "kind": "entity"
+  },
+  {
+    "term": "alıcı siparişi",
+    "target": "orders",
+    "kind": "entity"
+  },
+  {
+    "term": "sipariş kimliği",
+    "target": "orders.id",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş numarası",
+    "target": "orders.id",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş id",
+    "target": "orders.id",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş kodu",
+    "target": "orders.id",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş anahtarı",
+    "target": "orders.id",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş kayıt numarası",
+    "target": "orders.id",
+    "kind": "column"
+  },
+  {
+    "term": "benzersiz sipariş kimliği",
+    "target": "orders.id",
+    "kind": "column"
+  },
+  {
+    "term": "siparişin numarası",
+    "target": "orders.id",
+    "kind": "column"
+  },
+  {
+    "term": "siparişin kimliği",
+    "target": "orders.id",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş referansı",
+    "target": "orders.id",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş tarihi",
+    "target": "orders.order_date",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş günü",
+    "target": "orders.order_date",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş zamanı",
+    "target": "orders.order_date",
+    "kind": "column"
+  },
+  {
+    "term": "işlem tarihi",
+    "target": "orders.order_date",
+    "kind": "column"
+  },
+  {
+    "term": "siparişin tarihi",
+    "target": "orders.order_date",
+    "kind": "column"
+  },
+  {
+    "term": "siparişin günü",
+    "target": "orders.order_date",
+    "kind": "column"
+  },
+  {
+    "term": "alışveriş tarihi",
+    "target": "orders.order_date",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş ayı",
+    "target": "orders.order_date",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş yılı",
+    "target": "orders.order_date",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş dönem bilgisi",
+    "target": "orders.order_date",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş durumu",
+    "target": "orders.status",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş statüsü",
+    "target": "orders.status",
+    "kind": "column"
+  },
+  {
+    "term": "işlem durumu",
+    "target": "orders.status",
+    "kind": "column"
+  },
+  {
+    "term": "siparişin durumu",
+    "target": "orders.status",
+    "kind": "column"
+  },
+  {
+    "term": "siparişin statüsü",
+    "target": "orders.status",
+    "kind": "column"
+  },
+  {
+    "term": "durum bilgisi",
+    "target": "orders.status",
+    "kind": "column"
+  },
+  {
+    "term": "statü bilgisi",
+    "target": "orders.status",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş durumları",
+    "target": "orders.status",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş statüleri",
+    "target": "orders.status",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş durum alanı",
+    "target": "orders.status",
+    "kind": "column"
+  },
+  {
+    "term": "tamamlanmış sipariş",
+    "target": "orders.status=completed",
+    "kind": "value"
+  },
+  {
+    "term": "tamamlanan sipariş",
+    "target": "orders.status=completed",
+    "kind": "value"
+  },
+  {
+    "term": "tamamlanmış satış",
+    "target": "orders.status=completed",
+    "kind": "value"
+  },
+  {
+    "term": "tamamlanan satış",
+    "target": "orders.status=completed",
+    "kind": "value"
+  },
+  {
+    "term": "tamamlanmış işlem",
+    "target": "orders.status=completed",
+    "kind": "value"
+  },
+  {
+    "term": "tamamlanan işlem",
+    "target": "orders.status=completed",
+    "kind": "value"
+  },
+  {
+    "term": "başarıyla tamamlanan sipariş",
+    "target": "orders.status=completed",
+    "kind": "value"
+  },
+  {
+    "term": "completed",
+    "target": "orders.status=completed",
+    "kind": "value"
+  },
+  {
+    "term": "tamamlanmış siparişler",
+    "target": "orders.status=completed",
+    "kind": "value"
+  },
+  {
+    "term": "tamamlanan siparişler",
+    "target": "orders.status=completed",
+    "kind": "value"
+  },
+  {
+    "term": "iptal edilmiş sipariş",
+    "target": "orders.status=cancelled",
+    "kind": "value"
+  },
+  {
+    "term": "iptal edilen sipariş",
+    "target": "orders.status=cancelled",
+    "kind": "value"
+  },
+  {
+    "term": "iptal siparişi",
+    "target": "orders.status=cancelled",
+    "kind": "value"
+  },
+  {
+    "term": "iptal siparişleri",
+    "target": "orders.status=cancelled",
+    "kind": "value"
+  },
+  {
+    "term": "iptal edilmiş işlem",
+    "target": "orders.status=cancelled",
+    "kind": "value"
+  },
+  {
+    "term": "iptal edilen işlem",
+    "target": "orders.status=cancelled",
+    "kind": "value"
+  },
+  {
+    "term": "iptal durumu",
+    "target": "orders.status=cancelled",
+    "kind": "value"
+  },
+  {
+    "term": "cancelled",
+    "target": "orders.status=cancelled",
+    "kind": "value"
+  },
+  {
+    "term": "iptal edilen siparişler",
+    "target": "orders.status=cancelled",
+    "kind": "value"
+  },
+  {
+    "term": "iptal edilmiş siparişler",
+    "target": "orders.status=cancelled",
+    "kind": "value"
+  },
+  {
+    "term": "sipariş kalemi",
+    "target": "order_items",
+    "kind": "entity"
+  },
+  {
+    "term": "sipariş satırı",
+    "target": "order_items",
+    "kind": "entity"
+  },
+  {
+    "term": "sipariş detayı",
+    "target": "order_items",
+    "kind": "entity"
+  },
+  {
+    "term": "sipariş ayrıntısı",
+    "target": "order_items",
+    "kind": "entity"
+  },
+  {
+    "term": "satış kalemi",
+    "target": "order_items",
+    "kind": "entity"
+  },
+  {
+    "term": "satış satırı",
+    "target": "order_items",
+    "kind": "entity"
+  },
+  {
+    "term": "sipariş kalemleri",
+    "target": "order_items",
+    "kind": "entity"
+  },
+  {
+    "term": "sipariş satırları",
+    "target": "order_items",
+    "kind": "entity"
+  },
+  {
+    "term": "sipariş detayları",
+    "target": "order_items",
+    "kind": "entity"
+  },
+  {
+    "term": "sipariş ayrıntıları",
+    "target": "order_items",
+    "kind": "entity"
+  },
+  {
+    "term": "kalem kimliği",
+    "target": "order_items.id",
+    "kind": "column"
+  },
+  {
+    "term": "kalem numarası",
+    "target": "order_items.id",
+    "kind": "column"
+  },
+  {
+    "term": "satır kimliği",
+    "target": "order_items.id",
+    "kind": "column"
+  },
+  {
+    "term": "satır numarası",
+    "target": "order_items.id",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş kalemi kimliği",
+    "target": "order_items.id",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş satırı kimliği",
+    "target": "order_items.id",
+    "kind": "column"
+  },
+  {
+    "term": "kalem id",
+    "target": "order_items.id",
+    "kind": "column"
+  },
+  {
+    "term": "kalem kodu",
+    "target": "order_items.id",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş kalemi numarası",
+    "target": "order_items.id",
+    "kind": "column"
+  },
+  {
+    "term": "sipariş satırı numarası",
+    "target": "order_items.id",
+    "kind": "column"
+  },
+  {
+    "term": "adet",
+    "target": "order_items.quantity",
+    "kind": "column"
+  },
+  {
+    "term": "miktar",
+    "target": "order_items.quantity",
+    "kind": "column"
+  },
+  {
+    "term": "satış adedi",
+    "target": "order_items.quantity",
+    "kind": "column"
+  },
+  {
+    "term": "ürün adedi",
+    "target": "order_items.quantity",
+    "kind": "column"
+  },
+  {
+    "term": "satılan adet",
+    "target": "order_items.quantity",
+    "kind": "column"
+  },
+  {
+    "term": "satılan miktar",
+    "target": "order_items.quantity",
+    "kind": "column"
+  },
+  {
+    "term": "ürün miktarı",
+    "target": "order_items.quantity",
+    "kind": "column"
+  },
+  {
+    "term": "satılan ürün miktarı",
+    "target": "order_items.quantity",
+    "kind": "column"
+  },
+  {
+    "term": "satılan ürün adedi",
+    "target": "order_items.quantity",
+    "kind": "column"
+  },
+  {
+    "term": "kalem miktarı",
+    "target": "order_items.quantity",
+    "kind": "column"
+  },
+  {
+    "term": "ciro",
+    "target": "order_items.net_amount",
+    "kind": "metric"
+  },
+  {
+    "term": "hasılat",
+    "target": "order_items.net_amount",
+    "kind": "metric"
+  },
+  {
+    "term": "net satış tutarı",
+    "target": "order_items.net_amount",
+    "kind": "metric"
+  },
+  {
+    "term": "net satış geliri",
+    "target": "order_items.net_amount",
+    "kind": "metric"
+  },
+  {
+    "term": "net gelir",
+    "target": "order_items.net_amount",
+    "kind": "metric"
+  },
+  {
+    "term": "satış bedeli",
+    "target": "order_items.net_amount",
+    "kind": "metric"
+  },
+  {
+    "term": "net bedel",
+    "target": "order_items.net_amount",
+    "kind": "metric"
+  },
+  {
+    "term": "net satış hasılatı",
+    "target": "order_items.net_amount",
+    "kind": "metric"
+  },
+  {
+    "term": "kalem net tutarı",
+    "target": "order_items.net_amount",
+    "kind": "metric"
+  },
+  {
+    "term": "toplam ciro",
+    "target": "order_items.net_amount",
+    "kind": "metric"
+  },
+  {
+    "term": "aktif müşteri",
+    "target": "BR03",
+    "kind": "rule"
+  },
+  {
+    "term": "aktif alıcı",
+    "target": "BR03",
+    "kind": "rule"
+  },
+  {
+    "term": "aktif müşteriler",
+    "target": "BR03",
+    "kind": "rule"
+  },
+  {
+    "term": "aktif alıcılar",
+    "target": "BR03",
+    "kind": "rule"
+  },
+  {
+    "term": "müşteri aktivitesi",
+    "target": "BR03",
+    "kind": "rule"
+  },
+  {
+    "term": "müşteri aktifliği",
+    "target": "BR03",
+    "kind": "rule"
+  },
+  {
+    "term": "son 90 günde alışveriş",
+    "target": "BR03",
+    "kind": "rule"
+  },
+  {
+    "term": "90 günlük aktif müşteri",
+    "target": "BR03",
+    "kind": "rule"
+  },
+  {
+    "term": "90 günlük aktif alıcı",
+    "target": "BR03",
+    "kind": "rule"
+  },
+  {
+    "term": "aktif müşteri sayısı",
+    "target": "BR03",
+    "kind": "rule"
+  },
+  {
+    "term": "sipariş vermeyen müşteri",
+    "target": "BR17",
+    "kind": "rule"
+  },
+  {
+    "term": "hiç sipariş vermemiş müşteri",
+    "target": "BR17",
+    "kind": "rule"
+  },
+  {
+    "term": "siparişi olmayan alıcı",
+    "target": "BR17",
+    "kind": "rule"
+  },
+  {
+    "term": "sipariş kaydı olmayan müşteri",
+    "target": "BR17",
+    "kind": "rule"
+  },
+  {
+    "term": "siparişsiz müşteri",
+    "target": "BR17",
+    "kind": "rule"
+  },
+  {
+    "term": "siparişsiz alıcı",
+    "target": "BR17",
+    "kind": "rule"
+  },
+  {
+    "term": "sipariş vermemiş alıcı",
+    "target": "BR17",
+    "kind": "rule"
+  },
+  {
+    "term": "hiç siparişi olmayan müşteri",
+    "target": "BR17",
+    "kind": "rule"
+  },
+  {
+    "term": "sipariş kaydı bulunmayan alıcı",
+    "target": "BR17",
+    "kind": "rule"
+  },
+  {
+    "term": "sipariş oluşturmamış müşteri",
+    "target": "BR17",
+    "kind": "rule"
+  }
+]

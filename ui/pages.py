@@ -10,7 +10,10 @@ from benchmark.data_factory import generate as fixtures, FIELDS, SEEDS
 from benchmark.cases import cases
 from benchmark.robustness import variants
 from sqldene.rag import catalog, Hybrid, retrieve, graph_expand, bm25, grams, cosine
-from sqldene.runtime import live_catalog, generate, execute, validate
+from sqldene.runtime import live_catalog, generate, generate_checked, execute, validate
+from sqldene.knowledge import schema_dictionary, synonyms as synonym_records, query_links, expand_query
+from sqldene.fk_graph import connection_plan
+from sqldene.management import memory_status, run_memory
 from sqldene.reflection import splits
 from sqldene.evaluate import normalize
 from benchmark.run import equal
@@ -79,20 +82,23 @@ def schema():
     c=source('schema_source')
     table=st.selectbox('Tablo',list(c['tables']))
     st.write(c['tables'][table]['description'])
-    st.dataframe(pd.DataFrame(list(c['tables'][table]['columns'].items()),columns=['Sütun','Açıklama']),hide_index=True)
-    json_download('Şema sözlüğünü indir','schema_dictionary.json',c['tables'])
+    meta=schema_dictionary()['tables'].get(table,{}).get('columns',{})
+    rows=[dict(Sütun=col,Açıklama=desc,**meta.get(col,{})) for col,desc in c['tables'][table]['columns'].items()]
+    st.dataframe(pd.DataFrame(rows),hide_index=True)
+    json_download('Şema sözlüğünü indir','schema_dictionary.json',schema_dictionary())
 
 def synonyms():
-    # This is a read-only view of lexical metadata used by the current RAG,
-    # not a new synonym expansion engine.
-    c=catalog(); records=[]
-    for t,meta in c['tables'].items():
-        records.append({'Hedef':t,'Sözlük açıklaması':meta['description']})
-        records += [{'Hedef':t+'.'+col,'Sözlük açıklaması':desc} for col,desc in meta['columns'].items()]
+    records=synonym_records()
+    st.metric('Türkçe kavram eşleştirmesi',len(records))
     q=st.text_input('Kavramı ara').casefold()
-    st.dataframe(pd.DataFrame([r for r in records if not q or q in (r['Hedef']+' '+r['Sözlük açıklaması']).casefold()],columns=['Hedef','Sözlük açıklaması']),hide_index=True)
-    st.info('Mevcut katalog sözcükleri RAG tarafından kullanılır. Bağımsız 200 eş anlamlı veri seti ve otomatik synonym expansion henüz uygulanmadı.')
-    json_download('Mevcut sözlük kayıtlarını indir','lexical_metadata.json',records)
+    types=sorted({r['kind'] for r in records})
+    kind=st.selectbox('Kavram türü',['Tümü']+types)
+    rows=[r for r in records if (kind=='Tümü' or r['kind']==kind) and (not q or q in (r['term']+' '+r['target']).casefold())]
+    st.dataframe(pd.DataFrame(rows),hide_index=True)
+    probe=st.text_input('Soru üzerinde kavram eşleştirmesini göster','Kasım ayında toplam hasılat')
+    st.json(query_links(probe))
+    st.code(expand_query(probe),language=None)
+    json_download('Sözlük kayıtlarını indir','turkish_synonyms.json',records)
 
 def search():
     c=source('search_source')
@@ -101,17 +107,20 @@ def search():
     if st.button('Arama bileşenlerini karşılaştır') and q.strip():
         h=hybrid(demo)
         docs=[(t+'.'+col,t+' '+col+' '+desc) for t,m in c['tables'].items() for col,desc in m['columns'].items()]
-        texts=[x[1] for x in docs]; lex=bm25(q,texts)
-        if demo: sem=[cosine(grams(q),grams(t)) for t in texts]
-        else:
-            v=h.model.encode(['query: '+q]+['passage: '+t for t in texts],normalize_embeddings=True)
-            sem=(v[1:]@v[0]).tolist()
-        rank=h.rank(q,texts)
-        rows=[{'Alan':docs[i][0],'BM25':lex[i],'Trigram' if demo else 'E5 cosine':sem[i],'RRF sırası':j+1} for j,i in enumerate(rank)]
-        st.dataframe(pd.DataFrame(rows),hide_index=True)
-        st.subheader('Gerçek retrieval bağlamı')
-        st.json(retrieve(q,c,h,'rag'))
-    st.caption('E5 seçildiğinde yerel model dosyası gereklidir; sessiz fallback yapılmaz.')
+        ranked=h.scores(q,[x[1] for x in docs])
+        rows=[{'Alan':docs[x['index']][0],'BM25':x['bm25'],'Trigram' if demo else 'E5 cosine':x['semantic'],'RRF':x['rrf'],'BM25 sırası':x['bm25_rank'],'Anlamsal sıra':x['semantic_rank']} for x in ranked]
+        st.session_state['search_result']={'demo':demo,'query':q,'rows':rows,'context':retrieve(q,c,h,'rag'),'expanded':expand_query(q)}
+    result=st.session_state.get('search_result')
+    if result and result['demo']==demo and result['query']==q:
+        st.code(result['expanded'],language=None)
+        st.dataframe(pd.DataFrame(result['rows']),hide_index=True)
+        st.subheader('Retrieval bağlamı'); st.json(result['context'])
+    if not demo:
+        if st.button('E5 önbellek durumunu göster'):
+            st.json(hybrid().cache_info())
+        if st.button('E5 önbelleğini temizle'):
+            hybrid().clear_cache(); st.success('Önbellek temizlendi.')
+    st.caption('E5 yerel model gerektirir. Sınırlı bellek içi embedding cache kullanılır; kalıcı disk cache değildir.')
 
 def graph():
     c=source('graph_source')
@@ -119,18 +128,23 @@ def graph():
     st.dataframe(pd.DataFrame(c['edges'],columns=['FK tablo','FK sütun','PK tablo','PK sütun']),hide_index=True)
     selected=st.multiselect('Başlangıç tabloları',list(c['tables']),default=list(c['tables'])[:2])
     st.write('Graf genişletme:',graph_expand(selected,c['edges']))
+    st.subheader('JOIN bağlantı planı'); st.json(connection_plan(selected,c['edges']))
     json_download('FK ilişkilerini indir','foreign_keys.json',c['edges'])
 
 def few_shot():
     c=catalog(); examples=c['examples']
     st.metric('Mevcut örnek sayısı',len(examples))
+    categories=sorted({e.get('category','OTHER') for e in examples})
+    group=st.selectbox('SQL kategorisi',['Tümü']+categories)
     for e in examples:
+        if group!='Tümü' and e.get('category','OTHER')!=group: continue
         with st.expander(e['id']+' — '+e['question']):
+            st.caption('Doğrulama: '+('Doğrulanmış' if e.get('verified') else 'Aday / henüz doğrulanmadı'))
             st.code(e['sql'],language='sql')
             if st.button('PostgreSQL üzerinde dene',key='fs_'+e['id']):
                 live=live_catalog(); cols,rows=execute(e['sql'],live['tables']); st.dataframe(pd.DataFrame(rows,columns=cols))
     json_download('Few-shot koleksiyonunu indir','few_shot.json',examples)
-    st.caption('SQL çalıştırma sonucu semantik doğruluk sertifikası değildir. 60 örnek hedefi henüz tamamlanmadı.')
+    st.caption('60 aday örnek mevcuttur. SQL çalıştırma sonucu tek başına semantik doğruluk sertifikası değildir.')
 
 def memory():
     c=catalog(); data=splits()
@@ -149,18 +163,32 @@ def memory():
         if not rows or not all(isinstance(r.get('pass'),bool) for r in rows): raise ValueError('Geçersiz QA raporu')
         st.metric('Yüklenen rapor exact match',f"{sum(r['pass'] for r in rows)/len(rows):.1%}")
         st.dataframe(pd.DataFrame(rows),hide_index=True)
+    st.subheader('Yerel bellek yönetimi')
+    st.json(memory_status())
+    device=st.selectbox('Eğitim aygıtı',['cuda','cpu'])
+    epochs=st.number_input('Epoch',min_value=1,max_value=8,value=1)
+    action=st.selectbox('İşlem',['prepare','train','evaluate'])
+    confirmed=st.checkbox('Yerel işlem başlatılacağını ve kaynak tüketimini onaylıyorum')
+    if st.button('MeMo işlemini çalıştır',disabled=not confirmed):
+        with st.spinner('Yerel işlem yürütülüyor'):
+            result=run_memory(action,device,int(epochs))
+        st.code(result['stdout']+'\n'+result['stderr'])
+        if result['returncode']==0: st.success('Komut tamamlandı. Eğitim doğruluğu ayrıca değerlendirilir.')
+        else: st.error('Komut başarısız: '+str(result['returncode']))
     st.link_button('MeMo eğitim ve test çalıştırmaları',ACTIONS)
 
 def query():
     mode=st.radio('Deney',list(MODES),format_func=lambda m:MODES[m],horizontal=True)
     q=st.text_area('Türkçe soru',"Kasım 2026'da müşteri başına ciro ne kadar?")
+    repair=st.checkbox('Doğrulama hatasında tek SQL onarım denemesi',value=True)
     if st.button('Sorguyu çalıştır') and q.strip():
         c=catalog() if mode=='demo' else live_catalog()
         ctx=retrieve(q,c,None if mode=='base' else hybrid(mode=='demo'),mode)
         if mode=='demo':
             st.warning('Sentetik trigram önizlemesi; LLM veya PostgreSQL çalıştırılmadı.')
             st.json(ctx); return
-        sql,ctx=generate(q,ctx,mode)
+        sql,ctx,trace=generate_checked(q,ctx,c['tables'],mode,repair)
+        st.subheader('Üretim ve onarım izi'); st.json(trace)
         st.subheader('Getirilen bağlam'); st.json(ctx)
         st.subheader('Üretilen SQL'); st.code(sql,language='sql')
         cols,rows=execute(sql,c['tables']); frame=pd.DataFrame(rows,columns=cols)
@@ -219,6 +247,15 @@ def comparison():
     if st.button('Raporları temizle'):
         st.session_state['reports']={}
     data=reports(); table_of_reports(data)
+    if data:
+        details=[]
+        for (m,scope),d in data.items():
+            rr=[r for r in d['results'] if not r.get('negative_control')]
+            latency=[r['seconds'] for r in rr if isinstance(r.get('seconds'),(int,float))]
+            recall=[r['schema_recall'] for r in rr if isinstance(r.get('schema_recall'),(int,float))]
+            details.append({'Mimari':MODES.get(m,'Oracle'),'Kapsam':scope,'Ortalama süre (s)':sum(latency)/len(latency) if latency else None,'Schema recall (%)':100*sum(recall)/len(recall) if recall else None,'Ölçülen kayıt':len(rr)})
+        st.subheader('Ek ölçümler'); st.dataframe(pd.DataFrame(details),hide_index=True)
+        json_download('Seçili deney kayıtlarını indir','benchmark_bundle.json',list(data.values()))
     rows=[]
     for d in data.values():
         s=summary(d)
