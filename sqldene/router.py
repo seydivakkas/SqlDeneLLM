@@ -40,7 +40,7 @@ def route_query(
             "mode": override,
             "think": override == "thinking",
             "reason": f"Kullanıcı seçimi: {override}",
-            "num_predict": 1024 if override == "thinking" else 512,
+            "num_predict": 2048 if override == "thinking" else 512,
         }
 
     q_norm = knowledge.normalized(question)
@@ -59,7 +59,7 @@ def route_query(
             "mode": "thinking",
             "think": True,
             "reason": "Karmaşık sorgu tespit edildi (" + ", ".join(reasons) + ") → Thinking mod",
-            "num_predict": 1024,
+            "num_predict": 2048,
         }
 
     return {

@@ -360,40 +360,48 @@ def ask_model(
     system_prompt: str | None = None,
     model: str = DEFAULT_MODEL,
     base_url: str | None = None,
-    timeout: int = 90,
+    timeout: int = 120,
     think: bool = False,
     num_predict: int = 512,
     num_ctx: int = 6144,
 ) -> str:
-    """Yerel Ollama servisi üzerinden seçili modeli çağırır (API anahtarı kullanılmaz)."""
+    """Yerel Ollama servisi üzerinden seçili modeli çağırır (thinking boş dönerse direct yedeğine düşer)."""
     url = (base_url or DEFAULT_OLLAMA_URL).rstrip("/") + "/api/generate"
-    payload: dict[str, Any] = {
-        "model": model,
-        "prompt": prompt,
-        "stream": False,
-        "think": think,
-        "options": {
-            "temperature": 0,
-            "num_ctx": num_ctx,
-            "num_predict": num_predict,
-        },
-    }
-    if system_prompt:
-        payload["system"] = system_prompt
+    use_think = bool(think) and ("hati-glint" not in model.lower())
 
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
+    def _call(with_think: bool, predict_limit: int) -> str:
+        payload: dict[str, Any] = {
+            "model": model,
+            "prompt": prompt,
+            "stream": False,
+            "think": with_think,
+            "options": {
+                "temperature": 0,
+                "num_ctx": num_ctx,
+                "num_predict": predict_limit,
+            },
+        }
+        if system_prompt:
+            payload["system"] = system_prompt
+
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = json.loads(resp.read().decode("utf-8"))
             return _extract_sql(body.get("response", ""))
+
+    try:
+        out = _call(use_think, max(num_predict, 2048) if use_think else num_predict)
+        if not out and use_think:
+            out = _call(False, 512)
+        return out
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise ModelUnavailableError(f"Ollama Qwen3.5-4B erişilemiyor ({url}): {exc}") from exc
+        raise ModelUnavailableError(f"Ollama erişilemiyor ({url}): {exc}") from exc
 
 
 def validate(sql: str, catalog_data: dict[str, Any] | None = None) -> dict[str, Any]:
