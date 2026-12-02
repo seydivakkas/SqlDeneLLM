@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 from .data_factory import generate as fixtures, load, export, SEEDS
 from .cases import cases, expected
+from .robustness import variants
+from .diagnostics import category
 from sqldene.runtime import live_catalog, generate, execute
 from sqldene.rag import Hybrid, retrieve
 from sqldene.evaluate import normalize
@@ -17,12 +19,13 @@ def equal(case,a,b):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--mode',choices=['oracle','base','rag','memo'],required=True)
-    p.add_argument('--scope',choices=['smoke','full'],default='full')
+    p.add_argument('--scope',choices=['smoke','full','robust'],default='full')
     p.add_argument('--seed',type=int,choices=SEEDS)
     args=p.parse_args()
     output=Path('outputs/benchmark'); output.mkdir(parents=True,exist_ok=True)
     chosen=cases()
     if args.scope=='smoke': chosen=[x for x in chosen if x['id'] in ('Q001','Q016','Q031')]
+    if args.scope=='robust': chosen=variants(chosen)
     records=[]; hybrid=Hybrid() if args.mode in ('rag','memo') else None
     for seed in ([args.seed] if args.seed else SEEDS):
         rows=fixtures(seed); load(rows); export(rows,output/f'seed_{seed}')
@@ -34,7 +37,7 @@ def main():
         assert len(data['edges'])==3
         for case in chosen:
             rec={'seed':seed,'id':case['id'],'question':case['question'],'status':'ORACLE_ERROR'}
-            start=time.perf_counter()
+            start=time.perf_counter(); stage='oracle'
             try:
                 gold=expected(case,rows)
                 _,ref=execute(case['sql'],data['tables'])
@@ -42,13 +45,20 @@ def main():
                 if not equal(case,gold,ref): raise AssertionError('Independent Python oracle disagrees with PostgreSQL.')
                 rec['status']='PASS' if args.mode=='oracle' else 'FAIL'
                 if args.mode!='oracle':
+                    stage='retrieval'
                     ctx=retrieve(case['question'],data,hybrid,args.mode)
+                    rec['source_id']=case.get('source_id',case['id'])
                     rec['schema_recall']=len(set(case['tables']) & set(ctx['schema']))/len(case['tables'])
+                    stage='generation'
                     sql,ctx=generate(case['question'],ctx,args.mode)
                     rec.update(sql=sql,context=ctx)
+                    stage='execution'
                     _,actual=execute(sql,data['tables'])
                     rec.update(actual=actual,status='PASS' if equal(case,gold,actual) else 'FAIL')
-            except Exception as e: rec['error']=str(e)
+                    if rec['status']=='FAIL': rec['category']='result_mismatch'
+            except Exception as e:
+                rec.update(error=str(e),category=category(stage,e))
+                print('ERROR',seed,case['id'],stage,repr(e),flush=True)
             rec['seconds']=round(time.perf_counter()-start,3)
             records.append(rec); print(seed,case['id'],rec['status'],flush=True)
         if args.mode=='oracle':

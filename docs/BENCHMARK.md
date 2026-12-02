@@ -1,13 +1,15 @@
-# Sentetik Benchmark v1 — GitHub Actions
+# Full Benchmark v2 — GitHub üzerinden gerçek deneyler
 
-İki sabit seed (42 ve 2026), her seed için 50.250 kayıt, toplam 100.500 kayıt. CSV dosyaları CI sırasında üretilir ve GitHub Actions artifact olarak indirilir. 40 soru ve bağımsız Python referans hesaplaması repo içinde sürümlenir.
+- Oracle gate: 40 sabit soru × 2 veri dağılımı = 80 PostgreSQL / bağımsız Python oracle karşılaştırması; 6 yanlış sorgu kontrolü.
+- E0 ve E1 full: 40 × 2 × 2 = 160 gerçek Qwen SQL üretimi. Gerçek Ollama Qwen3.5-2B, E1 için E5 + BM25 + RRF, FK grafı ve few-shot.
+- 12 Türkçe anlamı korunmuş varyant × 2 seed × 2 mod = 48 ek sorgu. E2 tamamlanırsa 80 temel + 24 varyant eklenir.
+- MeMo: 30 şemaya uygun kural, 300 şablon tabanlı eğitim QA, 60 dev QA, 100 test QA (90 bilinen kuralın yeni ifadesi + 10 bilinmeyen konu). Üç küme metinsel olarak ayrıdır; yeni kural genellemesi veya insan doğrulamalı geniş veri seti değildir. 60 dev QA ayrılmıştır, eğitim parametre seçimi henüz yapılmamıştır.
+- MeMo CPU: ayrı Qwen3.5-2B BF16 LoRA modeli, 1 epoch. CPU OOM, zaman ve GitHub kotası engeli olabilir. Başarı uydurulmaz. Eğitim job 180 dk, eğitim adımı 135 dk, QA 35 dk ile sınırlıdır. GPU ölçümü yapılmaz.
+- MeMo QA, modelin gerçekten ürettiği yanıtı sıkı normalize exact-match ile ölçer; anlamsal olarak doğru farklı ifade de FAIL olabilir. Tahminler ve adapter SHA-256 saklanır. E2 için 52 gerçek bellek yanıtı ayrı süreçte üretilir; SQL modeline yalnızca bu yanıt ile RAG şema/örnek bilgisi gider, kaynak iş kuralları gönderilmez. Few-shot örnekleri iş kurallarını içerebildiğinden E2 farkı tek başına saf bellek katkısı değildir.
+- JSON hata kategorileri: oracle, retrieval, model, syntax, validator, permission, unknown table/column, timeout, execution ve result mismatch. Yanlış sonucun gerçek nedenini otomatik kategoriden çıkarsamayın.
+- Report job: actual JSON -> summary.md, summary.json ve accuracy.svg. Eksik deney = NOT RUN / BLOCKED. E0/E1/E2 tamamlanmadan üçlü sonuç iddiası yok.
+- Push üzerinde `[full-benchmark]` ve `[memo-cpu]` commit etiketleri bu kapsamlı deneyi başlatır; normal push smoke ile sınırlıdır. Manuel Actions > Run workflow seçenekleri de vardır. GitHub dakika kotasını tüketebilir. Ücretli LLM API yok.
+- Oracle hatasında model aşaması çalışmaz. Gold SQL hiçbir zaman LLM prompt'una verilmez. Model sonuçları başarısız olsa bile ölçüm olarak raporlanır.
+- Ana SorguMuhendisim_TRSQL deposu değiştirilmez.
 
-- Otomatik push CI: 80 PostgreSQL / Python oracle karşılaştırması + 6 negatif kontrol + pytest; ardından 12 gerçek CPU Qwen smoke deneyi (3 soru × 2 seed × 2 mod).
-- Actions > Synthetic PostgreSQL benchmark > Run workflow: none, smoke veya full (40 × 2 × 2 = 160) gerçek CPU Qwen deneyi. GitHub dakikası tüketir. Model indirilir; ücretli LLM API veya API anahtarı yoktur. E0/E1 ayrı job. Başarısız SQL'ler JSON'da FAIL olarak kalır; job başarı durumu model doğruluğu anlamına gelmez.
-- MeMo E2: eğitimli adapter gerektirir; GitHub-hosted CPU workflow'da etkin değildir. Eğitim ve bağımsız test yapılmadan E2 başarı oranı raporlanmaz.
-- İleri SQL (CTE, window vb.) mevcut güvenlik politikasında desteklenmez; benchmark mevcut SELECT kapsamını ölçer.
-- Veriler tamamen sentetiktir, yalnızca izole Docker PostgreSQL'ye yüklenir.
-- Top-N için sıra karşılaştırılır, diğer sonuçlarda çoklu küme eşitliği kullanılır. SQL alias ismi değil, değerler değerlendirilir.
-- Test soruları few-shot koleksiyonuna eklenmez. İş kuralı seti henüz 4 kuraldır.
-
-Yerel komutlar: `docker compose up -d --wait`, `python -m benchmark.run --mode oracle`, `python -m benchmark.run --mode base --scope smoke`. Sonuçlar outputs/benchmark klasörüne yazılır.
+İlk run 46898891028: 32/80 referans PASS, 48 ORACLE_ERROR, model SKIPPED. AND/OR AST sınıflandırması düzeltmesi ile 40 Gold SQL regresyonu eklendi. Yeni CI sonucu doğrulanmadan giderildi sayılmaz.

@@ -1,14 +1,23 @@
 name: Synthetic PostgreSQL benchmark
 on:
   push:
+    branches: [main]
     paths: ['benchmark/**', 'sqldene/**', 'db/**', 'data/**', 'tests/**', 'compose.yaml', '.github/workflows/benchmark.yml']
   workflow_dispatch:
     inputs:
       model_scope:
-        description: "Real Qwen CPU benchmark (GitHub minutes apply)"
+        description: "Real Qwen CPU benchmark"
         type: choice
         options: [none, smoke, full]
-        default: smoke
+        default: full
+      memo_cpu:
+        description: "Experimental 300-pair CPU LoRA (bounded, may fail)"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+env:
+  SCOPE: ${{ inputs.model_scope || (contains(github.event.head_commit.message, '[full-benchmark]') && 'full' || 'smoke') }}
 jobs:
   oracle:
     runs-on: ubuntu-latest
@@ -20,20 +29,21 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install 'psycopg[binary]>=3.2,<4' 'sqlglot>=26,<31' pytest
       - run: python -m pytest -q
+      - run: python -m sqldene.reflection
       - run: docker compose up -d --wait
       - run: python -m benchmark.run --mode oracle
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: oracle-results-and-csv
-          path: outputs/benchmark/
+          path: outputs/
       - if: always()
         run: docker compose down -v
   model:
     needs: oracle
     if: github.event_name == 'push' || inputs.model_scope != 'none'
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -57,7 +67,9 @@ jobs:
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m pip install 'sentence-transformers>=3,<6'
           python -c "from huggingface_hub import snapshot_download; snapshot_download('intfloat/multilingual-e5-small', local_dir='models/multilingual-e5-small')"
-      - run: python -m benchmark.run --mode ${{ matrix.mode }} --scope ${{ inputs.model_scope || 'smoke' }}
+      - run: python -m benchmark.run --mode ${{ matrix.mode }} --scope "$SCOPE"
+      - if: env.SCOPE == 'full'
+        run: python -m benchmark.run --mode ${{ matrix.mode }} --scope robust
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -65,3 +77,86 @@ jobs:
           path: outputs/benchmark/
       - if: always()
         run: docker compose down -v
+  memo_train:
+    needs: oracle
+    if: inputs.memo_cpu == true || contains(github.event.head_commit.message, '[memo-cpu]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -r requirements-memo.txt
+      - run: python -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3.5-2B', local_dir='models/qwen3.5-2b-hf')"
+      - run: python -m sqldene.reflection
+      - name: Train actual separate memory (300 pairs, one epoch)
+        run: python -m sqldene.memory --device cpu --epochs 1
+        timeout-minutes: 135
+      - run: python -m benchmark.memo_eval
+        timeout-minutes: 35
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: memo-training-and-qa
+          path: |
+            outputs/
+            models/memo-adapter/
+  memo_sql:
+    needs: [oracle, memo_train]
+    if: inputs.model_scope != 'none'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: memo-training-and-qa
+          path: learned
+      - run: test -s learned/outputs/memo/predictions.json
+      - run: python -m pip install 'psycopg[binary]>=3.2,<4' 'sqlglot>=26,<31'
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install 'sentence-transformers>=3,<6'
+      - run: python -c "from huggingface_hub import snapshot_download; snapshot_download('intfloat/multilingual-e5-small', local_dir='models/multilingual-e5-small')"
+      - run: docker compose up -d --wait
+      - name: Install and start local Ollama
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          ollama serve > /tmp/ollama.log 2>&1 &
+          for i in $(seq 1 60); do if curl -fsS http://127.0.0.1:11434/api/tags; then break; fi; sleep 2; done
+          ollama pull qwen3.5:2b
+          ollama list
+      - run: python -m benchmark.run --mode memo --scope "$SCOPE"
+        env:
+          MEMO_PREDICTIONS: learned/outputs/memo/predictions.json
+      - if: env.SCOPE == 'full'
+        run: python -m benchmark.run --mode memo --scope robust
+        env:
+          MEMO_PREDICTIONS: learned/outputs/memo/predictions.json
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-memo-results
+          path: outputs/benchmark/
+      - if: always()
+        run: docker compose down -v
+  report:
+    needs: [oracle, model, memo_train, memo_sql]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: collected
+      - run: python -m benchmark.report
+      - uses: actions/upload-artifact@v4
+        with:
+          name: comparison-report
+          path: outputs/report/
