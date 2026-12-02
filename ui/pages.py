@@ -108,6 +108,8 @@ def _page_header(code: str, title: str, subtitle: str) -> None:
 
 
 def overview() -> None:
+    active_schema = st.session_state.get("active_schema", "lab")
+    active_model = st.session_state.get("active_model", runtime.DEFAULT_MODEL)
     _page_header("01", "Genel Bakış", "Hızlı Türkçe Text-to-SQL sorgulama ve tüm sistem özeti.")
 
     # Açılış sayfasında doğrudan görünen canlı Text-to-SQL alanı
@@ -121,7 +123,7 @@ def overview() -> None:
         )
         qb1, qb2 = st.columns([2, 1])
         with qb1:
-            if st.button("SQL Üret ve Önizle (Qwen3.5-4B) →", type="primary", key="overview_go_sql"):
+            if st.button(f"SQL Üret ve Önizle ({active_model}) →", type="primary", key="overview_go_sql"):
                 st.session_state.question = quick_q
                 st.session_state.auto_preview_trigger = True
                 _go("12 · Türkçe Sorgu Laboratuvarı")
@@ -129,6 +131,11 @@ def overview() -> None:
             if st.button("Tam Sorgu Laboratuvarına Git", key="overview_open_lab"):
                 st.session_state.question = quick_q
                 _go("12 · Türkçe Sorgu Laboratuvarı")
+
+        if quick_q.strip():
+            active_cat = runtime.live_catalog(schema=active_schema)
+            preview_ctx = rag.retrieve(quick_q, live_schema=active_cat, mode="E1")
+            _render_live_rag_telemetry(preview_ctx, "E1")
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Keşfedilen Dosya", len(st.session_state.files) if st.session_state.scanned else 0)
@@ -702,6 +709,54 @@ def _push_history(
     st.session_state.query_history = history[:25]
 
 
+def _render_live_rag_telemetry(ctx: dict[str, Any], mode_code: str) -> None:
+    """4 RAG bileşeninin anlık işleyişini sayfanın üstünde canlı kartlar halinde gösterir."""
+    if mode_code == "E0":
+        st.caption("ℹ️ `E0` modunda gelişmiş RAG bileşenleri devre dışıdır (`E1` veya `E2` seçtiğinizde 4 RAG katmanı aktif işler).")
+        return
+
+    links = ctx.get("schema_links", [])
+    rel_cols = ctx.get("relevant_columns", [])
+    joins = ctx.get("join_plan", [])
+    shots = ctx.get("few_shot_examples", [])
+    backend = ctx.get("rag_backend", "e5_local")
+
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        with st.container(border=True):
+            st.markdown(theme.chip("RAG-01 · AKTİF", "ok"), unsafe_allow_html=True)
+            st.markdown("**Schema Linking**")
+            if links:
+                phrases = ", ".join(f"`{l['phrase']}` ({l['match_mode']})" for l in links[:3])
+                st.caption(f"{len(links)} kavram eşleşti: {phrases}")
+            else:
+                st.caption(f"Tablolar: {', '.join(ctx.get('selected_tables', [])) or '—'}")
+    with c2:
+        with st.container(border=True):
+            badge = "e5_local + BM25 + RRF" if backend == "e5_local" else "Trigram + BM25 + RRF"
+            st.markdown(theme.chip(f"RAG-02 · {badge}", "ok" if backend == "e5_local" else "warn"), unsafe_allow_html=True)
+            st.markdown("**Hybrid Retrieval**")
+            top_rrf = rel_cols[0]["rrf"] if rel_cols else 0
+            st.caption(f"{len(rel_cols)} sütun sıralandı · En yüksek RRF: `{top_rrf}`")
+    with c3:
+        with st.container(border=True):
+            st.markdown(theme.chip("RAG-03 · BFS AKTİF", "ok"), unsafe_allow_html=True)
+            st.markdown("**Foreign Key Graph**")
+            if joins:
+                st.caption(f"{len(joins)} JOIN yolu: `{joins[0]}`" + (" ..." if len(joins) > 1 else ""))
+            else:
+                st.caption(f"Tek tablo / doğrudan erişim ({', '.join(ctx.get('selected_tables', []))})")
+    with c4:
+        with st.container(border=True):
+            st.markdown(theme.chip("RAG-04 · AKTİF", "ok"), unsafe_allow_html=True)
+            st.markdown("**Few-Shot Retrieval**")
+            if shots:
+                ids = ", ".join(f"`{s.get('id', '?')}`" for s in shots)
+                st.caption(f"{len(shots)} benzer örnek seçildi: {ids}")
+            else:
+                st.caption("Bu şema için kayıtlı few-shot yok (⭐ ile ekleyebilirsiniz).")
+
+
 def query_lab() -> None:
     active_schema = st.session_state.get("active_schema", "lab")
     active_model = st.session_state.get("active_model", runtime.DEFAULT_MODEL)
@@ -730,6 +785,18 @@ def query_lab() -> None:
         key="query_router_select",
     )
     st.session_state.router_mode = router_choice
+
+    live_ctx = st.session_state.get("pending_ctx")
+    if (
+        not live_ctx
+        or live_ctx.get("question") != st.session_state.question
+        or live_ctx.get("schema_name") != active_schema
+        or live_ctx.get("mode") != mode_code
+    ):
+        if st.session_state.question.strip():
+            live_ctx = rag.retrieve(st.session_state.question, live_schema=active_cat, mode=mode_code)
+    if live_ctx:
+        _render_live_rag_telemetry(live_ctx, mode_code)
 
     q = st.text_area("Türkçe Sorunuz", value=st.session_state.question, height=90)
     st.session_state.question = q

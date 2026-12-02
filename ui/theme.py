@@ -84,14 +84,32 @@ def chip(text: str, kind: str = "") -> str:
 
 
 def topbar(page_title: str, services: dict[str, Any], active_model: str = "qwen3.5:4b") -> None:
-    """Üst durum çubuğunu (Aktif LLM, PostgreSQL, Canlı/Demo rozeti) çizer."""
+    """Üst durum çubuğunu (LLM, PostgreSQL, Canlı/Demo ve 4 RAG motoru rozetleri) çizer."""
     mode_kind = "ok" if services.get("mode_label") == "CANLI" else "warn"
     pg_chip = chip("PostgreSQL: Açık", "ok") if services.get("postgres") else chip("PostgreSQL: Kapalı", "warn")
     ol_chip = chip(f"{active_model}: Açık", "ok") if services.get("ollama") else chip(f"{active_model}: Kapalı", "warn")
     mode_chip = chip(services.get("mode_label", "DEMO · Bağlı değil"), mode_kind)
+
+    rag1 = chip("RAG-01: Schema Linking (Ek Kırpma + Kavram)", "ok")
+    rag2 = (
+        chip("RAG-02: e5_local + BM25 + RRF", "ok")
+        if services.get("e5_local")
+        else chip("RAG-02: Trigram + BM25 + RRF", "warn")
+    )
+    rag3 = chip("RAG-03: Foreign Key Graph (BFS)", "ok")
+    rag4 = chip("RAG-04: Few-Shot Retrieval", "ok")
+
     st.markdown(
-        f'<div class="trsql-topbar"><div><strong>Çalışma Alanı</strong> / {html.escape(page_title)}</div>'
-        f'<div>{ol_chip}{pg_chip}{mode_chip}</div></div>',
+        f'<div class="trsql-topbar" style="flex-direction:column;align-items:stretch;gap:8px;">'
+        f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">'
+        f'<div><strong>Çalışma Alanı</strong> / {html.escape(page_title)}</div>'
+        f'<div>{ol_chip}{pg_chip}{mode_chip}</div>'
+        f'</div>'
+        f'<div style="display:flex;flex-wrap:wrap;gap:4px;border-top:1px solid #edf1f6;padding-top:7px;">'
+        f'<span style="font-size:11px;color:#60738a;margin-right:4px;align-self:center;"><strong>Aktif RAG Hattı:</strong></span>'
+        f'{rag1}{rag2}{rag3}{rag4}'
+        f'</div>'
+        f'</div>',
         unsafe_allow_html=True,
     )
 
