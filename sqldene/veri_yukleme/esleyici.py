@@ -33,10 +33,21 @@ def dynamic_mappings(
     target_schema: str = "ozel_veri",
     catalog_data: dict[str, Any] | None = None,
     staged_tables: dict[str, pd.DataFrame] | None = None,
+    type_overrides: dict[str, str] | None = None,
 ) -> list[dict[str, str]]:
     """Yüklenen dosyalar, hazırlanan tablolar veya aktif PostgreSQL kataloğu için sütun -> hedef tip eşlemesi üretir."""
     safe_schema = loader.sanitize_identifier(target_schema, "ozel_veri")
     rows: list[dict[str, str]] = []
+    overrides = type_overrides or {}
+
+    def _pick_type(schema_part: str, table_part: str, col_part: str, default_type: str) -> str:
+        raw_override = (
+            overrides.get(f"{table_part}.{col_part}")
+            or overrides.get(f"{schema_part}.{table_part}.{col_part}")
+        )
+        if raw_override:
+            return loader.normalize_pg_type(raw_override, fallback=default_type)
+        return default_type
 
     def _build_df_rows(
         tables_map: dict[str, pd.DataFrame],
@@ -52,10 +63,11 @@ def dynamic_mappings(
             for col in df.columns:
                 role = "PK" if col == pk_col else (f"FK → {fk_map[(tname, col)]}" if (tname, col) in fk_map else "Sütun")
                 raw_col = raw_col_lookup.get((tname, col), col) if raw_col_lookup else col
+                inferred = loader.infer_pg_type(df[col])
                 out.append({
                     "source": f"{src_prefix} :: {raw_col}",
                     "target": f"{safe_schema}.{tname}.{col}",
-                    "type": loader.infer_pg_type(df[col]),
+                    "type": _pick_type(safe_schema, tname, col, inferred),
                     "role": role,
                 })
         return out
@@ -131,16 +143,33 @@ def dynamic_mappings(
                     role = f"FK → {fk_map[(tname, cname)]}"
                 else:
                     role = "Sütun"
+                base_type = str(col.get("type", "TEXT")).upper()
                 rows.append({
                     "source": f"{tname}.{cname}",
                     "target": f"{cat_schema}.{tname}.{cname}",
-                    "type": str(col.get("type", "TEXT")).upper(),
+                    "type": _pick_type(cat_schema, tname, cname, base_type),
                     "role": role,
                 })
         if rows:
             return rows
 
     return [dict(item, role="Önerilen") for item in DEFAULT_COLUMN_MAPPINGS]
+
+
+def extract_type_overrides(rows: list[dict[str, Any]]) -> dict[str, str]:
+    """Düzenlenen şema eşleme tablosundan {tablo.sutun: PostgreSQL_Tipi} sözlüğünü çıkarır."""
+    extracted: dict[str, str] = {}
+    for row in rows or []:
+        target = str(row.get("target") or "").strip()
+        parts = [p.strip() for p in target.split(".") if p.strip()]
+        if len(parts) >= 3:
+            key = f"{parts[-2]}.{parts[-1]}"
+        elif len(parts) == 2:
+            key = f"{parts[0]}.{parts[1]}"
+        else:
+            continue
+        extracted[key] = loader.normalize_pg_type(row.get("type"), fallback="TEXT")
+    return extracted
 
 
 def _attach_legacy_keys(result: dict[str, Any]) -> dict[str, Any]:

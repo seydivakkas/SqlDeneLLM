@@ -269,10 +269,14 @@ def data_sources() -> None:
         if staged and staged.get("tables"):
             st.divider()
             st.markdown(f"**Keşfedilen Tablolar (`{staged['schema']}`)**")
+            staged_overrides = staged.get("type_overrides") or {}
             tbl_summary = []
             for tname, df in staged["tables"].items():
                 pk = loader.detect_primary_key(tname, df)
-                col_types = ", ".join(f"{c} ({loader.infer_pg_type(df[c])})" for c in list(df.columns)[:5])
+                col_types = ", ".join(
+                    f"{c} ({staged_overrides.get(f'{tname}.{c}') or loader.infer_pg_type(df[c])})"
+                    for c in list(df.columns)[:5]
+                )
                 if len(df.columns) > 5:
                     col_types += f" ... (+{len(df.columns) - 5})"
                 tbl_summary.append({
@@ -283,6 +287,10 @@ def data_sources() -> None:
                     "Örnek Tipler": col_types,
                 })
             st.dataframe(pd.DataFrame(tbl_summary), width="stretch", hide_index=True)
+            if staged_overrides:
+                st.caption(f"Özel tip eşleme aktif: {len(staged_overrides)} sütun için seçilen PostgreSQL tipleri kullanılacak.")
+            if st.button("🛠️ Sütun Tiplerini Düzenle (06 · Şema Eşleme)", key="edit_staged_types_btn"):
+                _go("06 · Şema Eşleme")
 
             det_fks = staged.get("detected_fks", [])
             approved_fks: list[dict[str, str]] = []
@@ -316,8 +324,10 @@ def data_sources() -> None:
                         staged["tables"],
                         dsn=_active_dsn(),
                         approved_fks=approved_fks,
+                        column_type_overrides=staged.get("type_overrides"),
                     )
                     datasets.register_dataset(res["schema"], display_name=staged.get("display_name", res["schema"]))
+                    st.session_state.get("schema_type_overrides", {}).pop(staged["schema"], None)
                     st.session_state.pop("staged_import", None)
                     st.success(
                         f"`{res['schema']}` şeması PostgreSQL'de oluşturuldu! "
@@ -431,21 +441,83 @@ def schema_mapping() -> None:
     active_schema = st.session_state.get("active_schema", "lab")
     dsn = _active_dsn()
     active_cat = runtime.live_catalog(dsn=dsn, schema=active_schema)
+    staged = st.session_state.get("staged_import")
+    has_staged = bool(staged and staged.get("tables"))
+    target_schema = staged["schema"] if has_staged else active_schema
+
     _page_header(
         "06",
         "Şema Eşleme",
-        f"`{active_schema}` şeması veya yüklenen dosyalar için otomatik kaynak sütun → PostgreSQL tip eşlemesi.",
+        f"`{target_schema}` şeması veya yüklenen dosyalar için düzenlenebilir kaynak sütun → PostgreSQL tip eşlemesi.",
     )
+
+    if has_staged:
+        st.info(
+            f"`{target_schema}` için hazırlanan veri aktarımı aktif. Burada seçtiğiniz PostgreSQL sütun tipleri "
+            "`02 · Veri Kaynakları` sayfasındaki tablo oluşturma adımına doğrudan aktarılır."
+        )
+        existing_overrides = staged.get("type_overrides") or {}
+    else:
+        st.caption(
+            f"`{target_schema}` canlı şeması veya seçili dosyalar için önizleme. Yeni veri aktarımında özel tip "
+            "atamak için `02 · Veri Kaynakları` sayfasından dosya/klasör hazırlayabilirsiniz."
+        )
+        existing_overrides = (st.session_state.get("schema_type_overrides") or {}).get(target_schema, {})
+
     rows = mapper.dynamic_mappings(
         files=st.session_state.get("files"),
-        target_schema=active_schema,
+        target_schema=target_schema,
         catalog_data=active_cat,
-        staged_tables=(st.session_state.get("staged_import") or {}).get("tables"),
+        staged_tables=(staged or {}).get("tables"),
+        type_overrides=existing_overrides,
     )
-    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
-    if st.button("Eşlemeleri Onayla →", type="primary"):
-        st.session_state.mapped = True
-        _go("07 · Tablo İlişkileri")
+    type_options = list(dict.fromkeys(list(loader.ALLOWED_PG_TYPES) + [r["type"] for r in rows]))
+    edited_df = st.data_editor(
+        pd.DataFrame(rows),
+        disabled=["source", "target", "role"],
+        column_config={
+            "source": st.column_config.TextColumn("Kaynak Sütun"),
+            "target": st.column_config.TextColumn("Hedef Sütun"),
+            "type": st.column_config.SelectboxColumn(
+                "PostgreSQL Tipi",
+                options=type_options,
+                required=True,
+            ),
+            "role": st.column_config.TextColumn("Rol"),
+        },
+        width="stretch",
+        hide_index=True,
+        key=f"schema_mapping_editor_{target_schema}",
+    )
+
+    def _save_overrides() -> dict[str, str]:
+        overrides = mapper.extract_type_overrides(edited_df.to_dict("records"))
+        st.session_state.setdefault("schema_type_overrides", {})[target_schema] = overrides
+        if has_staged and staged is not None:
+            staged["type_overrides"] = overrides
+        return overrides
+
+    b1, b2, b3 = st.columns(3)
+    with b1:
+        if st.button("💾 Tip Eşlemelerini Kaydet", key="save_schema_mapping_btn"):
+            saved = _save_overrides()
+            st.success(f"`{target_schema}` için {len(saved)} sütun tipi kaydedildi.")
+    with b2:
+        if st.button("🔄 Otomatik Tiplere Sıfırla", key="reset_schema_mapping_btn"):
+            st.session_state.get("schema_type_overrides", {}).pop(target_schema, None)
+            if has_staged and staged is not None:
+                staged.pop("type_overrides", None)
+            st.rerun()
+    with b3:
+        if st.button("Eşlemeleri Onayla →", type="primary", key="confirm_schema_mapping_btn"):
+            _save_overrides()
+            st.session_state.mapped = True
+            _go("07 · Tablo İlişkileri")
+
+    if has_staged:
+        if st.button("📥 Veri Aktarımına Dön (PostgreSQL'e Yükle)", key="back_to_staged_import_btn"):
+            _save_overrides()
+            _go("02 · Veri Kaynakları")
 
 
 def table_relations() -> None:

@@ -41,6 +41,115 @@ def sanitize_identifier(name: str, fallback: str = "tablo") -> str:
     return raw[:55]
 
 
+ALLOWED_PG_TYPES: tuple[str, ...] = (
+    "TEXT",
+    "VARCHAR(255)",
+    "INTEGER",
+    "BIGINT",
+    "NUMERIC(14, 2)",
+    "DOUBLE PRECISION",
+    "BOOLEAN",
+    "DATE",
+    "TIMESTAMP",
+    "TIMESTAMPTZ",
+    "JSONB",
+)
+
+_PG_TYPE_ALIASES: dict[str, str] = {
+    "INT": "INTEGER",
+    "INT4": "INTEGER",
+    "INT8": "BIGINT",
+    "BOOL": "BOOLEAN",
+    "FLOAT8": "DOUBLE PRECISION",
+    "NUMERIC": "NUMERIC(14, 2)",
+    "CHARACTER VARYING": "VARCHAR(255)",
+    "TIMESTAMP WITHOUT TIME ZONE": "TIMESTAMP",
+    "TIMESTAMP WITH TIME ZONE": "TIMESTAMPTZ",
+}
+
+
+def normalize_pg_type(raw_type: str | None, fallback: str = "TEXT") -> str:
+    """Ham PostgreSQL tip adını standart ve izinli bir tipe normalize eder."""
+    cleaned = " ".join(str(raw_type or "").strip().upper().split())
+    if not cleaned:
+        return fallback
+    if cleaned in ALLOWED_PG_TYPES:
+        return cleaned
+    if cleaned in _PG_TYPE_ALIASES:
+        return _PG_TYPE_ALIASES[cleaned]
+    return fallback
+
+
+def validate_pg_type(pg_type: str) -> str:
+    """Kullanıcı tarafından seçilen PostgreSQL veri tipini beyaz listeye göre doğrular."""
+    normalized = normalize_pg_type(pg_type, fallback="")
+    if normalized not in ALLOWED_PG_TYPES:
+        raise ValueError(f"Desteklenmeyen PostgreSQL veri tipi: {pg_type}")
+    return normalized
+
+
+def _resolve_type_override(
+    overrides: dict[Any, Any] | None,
+    table_name: str,
+    col_name: str,
+) -> str | None:
+    """Farklı anahtar biçimlerinden ((tablo, sutun), 'tablo.sutun', nested dict) tip tercihini çözer."""
+    if not overrides:
+        return None
+    if (table_name, col_name) in overrides:
+        return str(overrides[(table_name, col_name)])
+    dotted = f"{table_name}.{col_name}"
+    if dotted in overrides:
+        return str(overrides[dotted])
+    nested = overrides.get(table_name)
+    if isinstance(nested, dict) and col_name in nested:
+        return str(nested[col_name])
+    return None
+
+
+def _coerce_value_for_pg_type(val: Any, pg_type: str) -> Any:
+    """Hücre değerini seçilen PostgreSQL sütun tipine güvenli biçimde dönüştürür."""
+    if pd.isna(val):
+        return None
+    v = val.item() if hasattr(val, "item") else val
+    norm_type = normalize_pg_type(pg_type, fallback="TEXT")
+
+    if norm_type in {"TEXT", "VARCHAR(255)"}:
+        return str(v)
+    if norm_type in {"INTEGER", "BIGINT"}:
+        if isinstance(v, bool):
+            return int(v)
+        if isinstance(v, int):
+            return v
+        if isinstance(v, float):
+            return int(round(v)) if v.is_integer() else int(v)
+        s = str(v).strip().replace(" ", "")
+        if "," in s and "." not in s:
+            s = s.replace(",", ".")
+        return int(float(s))
+    if norm_type in {"NUMERIC(14, 2)", "DOUBLE PRECISION"}:
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return float(v)
+        s = str(v).strip().replace(" ", "")
+        if "," in s and "." not in s:
+            s = s.replace(",", ".")
+        elif "," in s and "." in s:
+            s = s.replace(".", "").replace(",", ".")
+        return float(s)
+    if norm_type == "BOOLEAN":
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, (int, float)):
+            return bool(v)
+        s = str(v).strip().lower()
+        if s in {"true", "t", "1", "evet", "e", "yes", "y"}:
+            return True
+        if s in {"false", "f", "0", "hayır", "hayir", "h", "no", "n"}:
+            return False
+        return bool(s)
+    return v
+
+
 def infer_pg_type(series: pd.Series) -> str:
     """Pandas serisinden uygun PostgreSQL sütun veri tipini çıkarır."""
     non_null = series.dropna()
@@ -421,6 +530,7 @@ def load_dataframes_to_postgres(
     tables: dict[str, pd.DataFrame],
     dsn: str | None = None,
     approved_fks: list[dict[str, str]] | None = None,
+    column_type_overrides: dict[Any, Any] | None = None,
 ) -> dict[str, Any]:
     """Verilen DataFrame sözlüğünü yeni/hedef PostgreSQL şemasına tablo ve onaylı FK olarak yükler."""
     import psycopg
@@ -456,8 +566,13 @@ def load_dataframes_to_postgres(
 
                 pk_col = detect_primary_key(safe_table, df)
                 col_defs = []
+                col_types_map: dict[str, str] = {}
                 for col in df.columns:
-                    pg_type = infer_pg_type(df[col])
+                    override = _resolve_type_override(
+                        column_type_overrides, safe_table, col
+                    ) or _resolve_type_override(column_type_overrides, tname, col)
+                    pg_type = validate_pg_type(override) if override else infer_pg_type(df[col])
+                    col_types_map[col] = pg_type
                     suffix = " PRIMARY KEY" if col == pk_col else ""
                     col_defs.append(
                         psql.SQL("{} {}").format(psql.Identifier(col), psql.SQL(pg_type + suffix))
@@ -480,8 +595,12 @@ def load_dataframes_to_postgres(
                         cols_sql,
                         placeholders,
                     )
+                    col_names = list(df.columns)
                     rows = [
-                        tuple(None if pd.isna(v) else (v.item() if hasattr(v, "item") else v) for v in row)
+                        tuple(
+                            _coerce_value_for_pg_type(v, col_types_map[col_names[idx]])
+                            for idx, v in enumerate(row)
+                        )
                         for row in df.itertuples(index=False, name=None)
                     ]
                     cur.executemany(insert_stmt, rows)
@@ -490,6 +609,7 @@ def load_dataframes_to_postgres(
                     "table": safe_table,
                     "rows": len(df),
                     "columns": list(df.columns),
+                    "column_types": col_types_map,
                 })
 
             # Tespit edilen Foreign Key kısıtlarını ekle
@@ -568,6 +688,7 @@ def load_directory_to_postgres(
     schema_name: str,
     dsn: str | None = None,
     approved_fks: list[dict[str, str]] | None = None,
+    column_type_overrides: dict[Any, Any] | None = None,
 ) -> dict[str, Any]:
     """Yerel bir klasördeki tüm CSV/TSV/XLSX/JSON dosyalarını okur ve yeni PostgreSQL şemasına yükler."""
     dfs = parse_directory_tables(directory)
@@ -576,6 +697,7 @@ def load_directory_to_postgres(
         tables=dfs,
         dsn=dsn,
         approved_fks=approved_fks,
+        column_type_overrides=column_type_overrides,
     )
 
 
