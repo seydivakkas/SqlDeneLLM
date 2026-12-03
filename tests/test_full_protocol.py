@@ -1,7 +1,7 @@
 """Tam protokol testleri: 40 Gold SQL, 12 Türkçe varyant ve Q001–Q100 senaryo paketi."""
 
-from benchmark import cases, robustness, scenarios_100
-from sqldene import runtime
+from kiyaslama import senaryolar_40 as cases, dayaniklilik as robustness, senaryolar_100 as scenarios_100
+from sqldene import calisma_zamani as runtime
 
 
 def test_robustness_12_variants_valid() -> None:

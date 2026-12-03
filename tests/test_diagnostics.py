@@ -2,8 +2,8 @@
 
 from decimal import Decimal
 
-from benchmark import diagnostics
-from sqldene import evaluate
+from kiyaslama import tani as diagnostics
+from sqldene import degerlendirme as evaluate
 
 
 def test_diagnostics_categories() -> None:

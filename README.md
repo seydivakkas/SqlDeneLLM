@@ -19,11 +19,11 @@ Tamamen yerel çalışan, API anahtarı gerektirmeyen **Türkçe Text-to-SQL**, 
 
 ## Klasör Yapısı
 
-- `sqldene/` — Ana yapay zekâ ve SQL motoru (`knowledge.py`, `rag.py`, `fk_graph.py`, `context.py`, `context_builder/`, `ingestion/`, `runtime.py`, `reflection.py`, `memory.py`, `management.py`, `evaluate.py`)
-- `data/` — Bilgi ve eğitim veri setleri (`catalog.json`, `schema_dictionary.json`, `turkish_synonyms.json`, `foreign_keys.json`, `few_shot.jsonl`, `eval.json`)
-- `db/` — PostgreSQL 16 başlangıç şeması (`init.sql`)
-- `benchmark/` — Sentetik veri üretici, 40 Gold SQL + Python Oracle, 100 Senaryo (`Q001–Q100`), 12 varyant, hata analizi ve raporlama
-- `ui/` ve `app.py` — 16 sayfalı TRSQL Studio Streamlit arayüzü
+- `sqldene/` — Ana yapay zekâ ve SQL motoru (`bilgi_tabani.py`, `rag_motoru.py`, `iliski_grafi.py`, `baglam.py`, `baglam_olusturucu/`, `veri_yukleme/`, `veri_setleri.py`, `calisma_zamani.py`, `sonuc_zekasi.py`, `yansima_uretimi.py`, `bellek.py`, `bellek_yonetimi.py`, `degerlendirme.py`)
+- `data/` — Bilgi ve eğitim veri setleri (`catalog.json`, `schema_dictionary.json`, `turkish_synonyms.json`, `foreign_keys.json`, `few_shot.jsonl`, `eval.json`, `datasets.json`)
+- `veritabani/` — PostgreSQL 16 başlangıç şeması (`baslangic.sql`)
+- `kiyaslama/` — Sentetik veri üretici, 40 Gold SQL + Python Oracle, 100 Senaryo (`Q001–Q100`), 12 varyant, hata analizi ve raporlama
+- `arayuz/` ve `uygulama.py` — 16 sayfalı TRSQL Studio Streamlit arayüzü
 - `tests/` ve `ui_tests/` — Birim ve arayüz kabul testleri
 - `docs/` — Teknik dokümantasyon
 
@@ -32,14 +32,14 @@ Tamamen yerel çalışan, API anahtarı gerektirmeyen **Türkçe Text-to-SQL**, 
 ```bash
 python -m pip install -r requirements.txt
 docker compose up -d
-streamlit run app.py
+streamlit run uygulama.py
 ```
 
 MeMo LoRA eğitimi için ek bağımlılıklar:
 
 ```bash
 python -m pip install -r requirements-memo.txt
-python -m sqldene.reflection
+python -m sqldene.yansima_uretimi
 ```
 
 ## Lisans

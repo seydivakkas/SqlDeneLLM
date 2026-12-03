@@ -1,6 +1,6 @@
 """MeMo eğitim, doğrulama ve test veri ayrımı (300/60/100) testleri."""
 
-from sqldene import management, reflection
+from sqldene import bellek_yonetimi as management, yansima_uretimi as reflection
 
 
 def test_reflection_splits_sizes_and_zero_leakage() -> None:

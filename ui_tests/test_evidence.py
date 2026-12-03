@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from benchmark import report
-from ui import evidence
+from kiyaslama import rapor as report
+from arayuz import kanit as evidence
 
 
 def test_evidence_parse_and_summary(tmp_path: Path) -> None:

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from sqldene import knowledge, runtime
+from sqldene import bilgi_tabani as knowledge, calisma_zamani as runtime
 
 
 def test_validate_allows_valid_select_and_cte() -> None:

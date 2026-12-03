@@ -1,7 +1,7 @@
 """Sentetik veri üretici ve 40 Gold SQL vs Python Oracle tutarlılık testleri."""
 
-from benchmark import cases, data_factory, run
-from sqldene import runtime
+from kiyaslama import senaryolar_40 as cases, veri_ureticisi as data_factory, calistir as run
+from sqldene import calisma_zamani as runtime
 
 
 def test_data_factory_scale_counts() -> None:

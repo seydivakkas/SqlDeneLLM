@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from sqldene import feedback, profiles, rag, router, rule_linter, runtime, temporal
+from sqldene import geri_bildirim as feedback, profiller as profiles, rag_motoru as rag, yonlendirici as router, kural_denetcisi as rule_linter, calisma_zamani as runtime, zaman_cozumleyici as temporal
 
 
 def test_hybrid_router_direct_vs_thinking() -> None:
@@ -119,7 +119,7 @@ def test_profiles_and_feedback_loop(tmp_path: Path, monkeypatch) -> None:
 
 def test_turkish_csv_multisheet_excel_and_public_schema(monkeypatch) -> None:
     import io
-    from sqldene.ingestion import loader
+    from sqldene.veri_yukleme import yukleyici as loader
 
     csv_text = "Müşteri Adı;Şehir;Tutar\nAhmet Yılmaz;İstanbul;1250,50\nAyşe Kaya;Ankara;890,25\n"
     tables = loader.parse_uploaded_tables("musteri_satislari.csv", csv_text.encode("cp1254"))
@@ -175,8 +175,8 @@ def test_turkish_csv_multisheet_excel_and_public_schema(monkeypatch) -> None:
 
 
 def test_dynamic_mapper_pk_fk_and_svg_graph() -> None:
-    from sqldene.ingestion import loader, mapper
-    from ui import theme
+    from sqldene.veri_yukleme import yukleyici as loader, esleyici as mapper
+    from arayuz import tema as theme
 
     patients_df = pd.DataFrame({
         "id": [1, 2],

@@ -1,0 +1,122 @@
+{
+  "schema": "hr_demo",
+  "table_descriptions": {
+    "departments": "hr_demo.departments tablosu",
+    "employees": "hr_demo.employees tablosu",
+    "leaves": "hr_demo.leaves tablosu"
+  },
+  "column_descriptions": {
+    "departments": {
+      "department_id": "Örnek değerler: 1, 2, 3",
+      "department_name": "Örnek değerler: İnsan Kaynakları, Finans, Mühendislik",
+      "city": "Örnek değerler: Ankara, İzmir, Bursa",
+      "annual_budget": "Örnek değerler: 1200000.00, 2100000.00, 1800000.00"
+    },
+    "employees": {
+      "employee_id": "Örnek değerler: 1, 2, 3",
+      "full_name": "Örnek değerler: Zeynep Aydın, Emre Demir, Ahmet Yılmaz",
+      "department_id": "Örnek değerler: 3, 5, 4",
+      "role_title": "Örnek değerler: Finans Analisti, Eğitim Koordinatörü, Muhasebe Uzmanı",
+      "salary": "Örnek değerler: 62500.00, 75000.00, 83500.00",
+      "hire_date": "Örnek değerler: 2024-06-15, 2022-09-18, 2024-07-19",
+      "is_active": "Örnek değerler: False, True"
+    },
+    "leaves": {
+      "leave_id": "Örnek değerler: 1, 2, 3",
+      "employee_id": "Örnek değerler: 22, 11, 9",
+      "leave_type": "Örnek değerler: Sağlık İzni, Mazeret İzni, Yıllık İzin",
+      "days": "Örnek değerler: 9, 3, 5",
+      "leave_date": "Örnek değerler: 2026-04-22, 2026-02-10, 2026-09-14",
+      "status": "Örnek değerler: approved, rejected, pending"
+    }
+  },
+  "business_rules": [],
+  "few_shots": [
+    {
+      "id": "AFS01",
+      "question": "Toplam kaç departman kaydı var?",
+      "sql": "SELECT COUNT(*) AS toplam_kayit FROM hr_demo.departments;",
+      "tables": [
+        "departments"
+      ],
+      "tags": [
+        "hr_demo",
+        "auto_rag04"
+      ],
+      "auto_generated": true
+    },
+    {
+      "id": "AFS02",
+      "question": "İnsan Kaynakları için departman kayıtlarını listele.",
+      "sql": "SELECT * FROM hr_demo.departments WHERE department_name = 'İnsan Kaynakları' LIMIT 20;",
+      "tables": [
+        "departments"
+      ],
+      "tags": [
+        "hr_demo",
+        "auto_rag04"
+      ],
+      "auto_generated": true
+    },
+    {
+      "id": "AFS03",
+      "question": "şehir kırılımına göre departman sayısını göster.",
+      "sql": "SELECT city, COUNT(*) AS kayit_sayisi FROM hr_demo.departments GROUP BY city ORDER BY kayit_sayisi DESC;",
+      "tables": [
+        "departments"
+      ],
+      "tags": [
+        "hr_demo",
+        "auto_rag04"
+      ],
+      "auto_generated": true
+    },
+    {
+      "id": "AFS04",
+      "question": "departman tablosunda ortalama ve toplam annual bütçe nedir?",
+      "sql": "SELECT ROUND(AVG(annual_budget::numeric), 2) AS ortalama_annual_budget, ROUND(SUM(annual_budget::numeric), 2) AS toplam_annual_budget FROM hr_demo.departments;",
+      "tables": [
+        "departments"
+      ],
+      "tags": [
+        "hr_demo",
+        "auto_rag04"
+      ],
+      "auto_generated": true
+    },
+    {
+      "id": "AFS05",
+      "question": "departman bazında çalışan sayısı ve ortalama maaş nedir?",
+      "sql": "SELECT p.department_name, COUNT(*) AS adet, ROUND(AVG(c.salary::numeric), 2) AS ortalama_salary FROM hr_demo.employees c JOIN hr_demo.departments p ON c.department_id = p.department_id GROUP BY p.department_name ORDER BY ortalama_salary DESC;",
+      "tables": [
+        "employees",
+        "departments"
+      ],
+      "tags": [
+        "hr_demo",
+        "auto_rag04"
+      ],
+      "auto_generated": true
+    },
+    {
+      "id": "AFS06",
+      "question": "çalışan bazında izin sayısı ve ortalama gün nedir?",
+      "sql": "SELECT p.full_name, COUNT(*) AS adet, ROUND(AVG(c.days::numeric), 2) AS ortalama_days FROM hr_demo.leaves c JOIN hr_demo.employees p ON c.employee_id = p.employee_id GROUP BY p.full_name ORDER BY ortalama_days DESC;",
+      "tables": [
+        "leaves",
+        "employees"
+      ],
+      "tags": [
+        "hr_demo",
+        "auto_rag04"
+      ],
+      "auto_generated": true
+    }
+  ],
+  "synonyms": [],
+  "tables_signature": [
+    "departments",
+    "employees",
+    "leaves"
+  ]
+}

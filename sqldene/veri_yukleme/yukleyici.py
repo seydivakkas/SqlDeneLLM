@@ -1,0 +1,668 @@
+"""Genel amaçlı CSV / Excel / JSON -> PostgreSQL şema yükleyici ve örnek İK veri seti üreticisi."""
+
+from __future__ import annotations
+
+import csv
+import io
+import os
+import random
+import re
+import unicodedata
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+DEFAULT_ADMIN_DSN = os.getenv(
+    "SQLDENE_ADMIN_DSN",
+    "postgresql://sqldene_admin:sqldene_dev_password@localhost:55432/sqldene",
+)
+
+_ASCII_MAP = str.maketrans({
+    "ç": "c",
+    "ğ": "g",
+    "ı": "i",
+    "ö": "o",
+    "ş": "s",
+    "ü": "u",
+})
+
+
+def sanitize_identifier(name: str, fallback: str = "tablo") -> str:
+    """Türkçe dosya/sütun adını güvenli PostgreSQL snake_case tanımlayıcısına çevirir."""
+    raw = str(name or "").replace("İ", "i").replace("I", "ı").lower()
+    raw = unicodedata.normalize("NFKD", raw)
+    raw = "".join(ch for ch in raw if not unicodedata.combining(ch)).translate(_ASCII_MAP)
+    raw = re.sub(r"[^a-z0-9]+", "_", raw).strip("_")
+    if not raw:
+        raw = fallback
+    if raw[0].isdigit():
+        raw = f"t_{raw}"
+    return raw[:55]
+
+
+def infer_pg_type(series: pd.Series) -> str:
+    """Pandas serisinden uygun PostgreSQL sütun veri tipini çıkarır."""
+    non_null = series.dropna()
+    if non_null.empty:
+        return "TEXT"
+    if pd.api.types.is_bool_dtype(non_null):
+        return "BOOLEAN"
+    if pd.api.types.is_integer_dtype(non_null):
+        return "INTEGER"
+    if pd.api.types.is_float_dtype(non_null):
+        return "NUMERIC(14, 2)"
+    sample_strs = [str(v).strip() for v in non_null.head(30)]
+    if sample_strs and all(re.match(r"^\d{4}-\d{2}-\d{2}$", s) for s in sample_strs):
+        return "DATE"
+    return "TEXT"
+
+
+def _decode_csv_text(raw_bytes: bytes) -> tuple[str, str]:
+    """UTF-8 BOM, UTF-8 ve Türkçe Windows (cp1254 / iso-8859-9) kodlamalarını dener."""
+    for enc in ("utf-8-sig", "utf-8", "cp1254", "iso-8859-9", "latin-1"):
+        try:
+            return raw_bytes.decode(enc), enc
+        except UnicodeDecodeError:
+            continue
+    return raw_bytes.decode("latin-1", errors="replace"), "latin-1"
+
+
+def _detect_csv_delimiter(sample_text: str) -> str:
+    """Virgül, noktalı virgül (;), sekme veya dik çizgi ayraçlarını otomatik algılar."""
+    lines = [ln for ln in sample_text.splitlines()[:10] if ln.strip()]
+    header = lines[0] if lines else sample_text[:1024]
+    try:
+        dialect = csv.Sniffer().sniff("\n".join(lines[:5]), delimiters=";,\t|")
+        if dialect.delimiter in {";", ",", "\t", "|"}:
+            return dialect.delimiter
+    except Exception:
+        pass
+    counts = {sep: header.count(sep) for sep in (";", ",", "\t", "|")}
+    best_sep = max(counts, key=lambda k: counts[k])
+    return best_sep if counts[best_sep] > 0 else ","
+
+
+def _read_delimited(raw_bytes: bytes, forced_sep: str | None = None) -> pd.DataFrame:
+    """Türkçe Excel CSV (; ayraçlı, cp1254/utf-8-sig kodlamalı, virgül ondalıklı) dosyalarını okur."""
+    text, _ = _decode_csv_text(raw_bytes)
+    sep = forced_sep or _detect_csv_delimiter(text)
+    decimal = "," if (sep == ";" and re.search(r";\s*-?\d+,\d{1,4}\s*(?:;|$)", text)) else "."
+    df = pd.read_csv(io.StringIO(text), sep=sep, decimal=decimal)
+    if df.shape[1] == 1 and sep != ";" and ";" in str(df.columns[0]):
+        df = pd.read_csv(io.StringIO(text), sep=";", decimal=",")
+    return df
+
+
+def parse_uploaded_tables(filename: str, raw_bytes: bytes) -> dict[str, pd.DataFrame]:
+    """Yüklenen CSV, TSV, çok sekmeli Excel (.xlsx) veya JSON dosyasını {tablo_adı: DataFrame} sözlüğüne çevirir."""
+    stem = Path(filename).stem
+    ext = Path(filename).suffix.lower()
+    base_name = sanitize_identifier(stem, fallback="tablo")
+    out: dict[str, pd.DataFrame] = {}
+
+    if ext == ".csv":
+        df = _read_delimited(raw_bytes)
+        df.columns = [sanitize_identifier(c, fallback=f"col_{i}") for i, c in enumerate(df.columns)]
+        out[base_name] = df
+    elif ext == ".tsv":
+        df = _read_delimited(raw_bytes, forced_sep="\t")
+        df.columns = [sanitize_identifier(c, fallback=f"col_{i}") for i, c in enumerate(df.columns)]
+        out[base_name] = df
+    elif ext == ".xlsx":
+        sheets = pd.read_excel(io.BytesIO(raw_bytes), sheet_name=None)
+        non_empty = [(sname, sdf) for sname, sdf in sheets.items() if not sdf.empty or len(sdf.columns) > 0]
+        if not non_empty:
+            raise ValueError("Excel dosyasında okunabilir sayfa bulunamadı.")
+        if len(non_empty) == 1:
+            _, df = non_empty[0]
+            df.columns = [sanitize_identifier(c, fallback=f"col_{i}") for i, c in enumerate(df.columns)]
+            out[base_name] = df
+        else:
+            for idx, (sname, df) in enumerate(non_empty, start=1):
+                clean_sheet = sanitize_identifier(sname, fallback=f"sayfa_{idx}")
+                if clean_sheet in {"sayfa1", "sayfa2", "sayfa3", "sheet1", "sheet2", "sheet3"} or clean_sheet in out:
+                    tname = sanitize_identifier(f"{base_name}_{clean_sheet}", fallback=f"{base_name}_{idx}")
+                else:
+                    tname = clean_sheet
+                df.columns = [sanitize_identifier(c, fallback=f"col_{i}") for i, c in enumerate(df.columns)]
+                out[tname] = df
+    elif ext == ".json":
+        df = pd.read_json(io.BytesIO(raw_bytes))
+        df.columns = [sanitize_identifier(c, fallback=f"col_{i}") for i, c in enumerate(df.columns)]
+        out[base_name] = df
+    else:
+        raise ValueError(f"Desteklenmeyen dosya uzantısı: {ext}")
+
+    return out
+
+
+def parse_uploaded_file(filename: str, raw_bytes: bytes) -> tuple[str, pd.DataFrame]:
+    """Yüklenen dosyayı ilk (tablo_adı, DataFrame) çiftine çevirir (geriye dönük uyumlu)."""
+    tables = parse_uploaded_tables(filename, raw_bytes)
+    first_name = next(iter(tables))
+    return first_name, tables[first_name]
+
+
+def _singular_variants(table_name: str) -> list[str]:
+    t = sanitize_identifier(table_name)
+    variants = [t]
+    if t.endswith("ies") and len(t) > 3:
+        variants.append(t[:-3] + "y")
+    if t.endswith("s") and len(t) > 2:
+        variants.append(t[:-1])
+    for suffix in ("lar", "ler"):
+        if t.endswith(suffix) and len(t) > len(suffix) + 1:
+            variants.append(t[:-len(suffix)])
+    return list(dict.fromkeys(variants))
+
+
+def detect_primary_key(table_name: str, df: pd.DataFrame) -> str | None:
+    """Tablo için birincil anahtar (PK) adayını *_id, id, *_no, *_kod veya benzersiz ilk sütundan tespit eder."""
+    if df.empty or len(df.columns) == 0:
+        return None
+    pk_suffixes = ("_id", "_no", "_kod", "_kodu", "_key")
+    cols = list(df.columns)
+    first_col = cols[0]
+
+    def _is_unique_notna(col: str) -> bool:
+        s = df[col]
+        return bool(s.notna().all() and s.is_unique)
+
+    # 1. Öncelik: ilk sütun bilinen anahtar desenlerinden biriyse veya tam sayı benzersizse
+    if _is_unique_notna(first_col):
+        if (
+            first_col == "id"
+            or first_col.endswith(pk_suffixes)
+            or pd.api.types.is_integer_dtype(df[first_col])
+        ):
+            return first_col
+
+    # 2. Öncelik: tablo adıyla ilişkili PK adayı (ör. users -> user_id, departmanlar -> id/departman_id)
+    preferred_names = {"id", f"{table_name}_id"}
+    for v in _singular_variants(table_name):
+        preferred_names.add(f"{v}_id")
+        preferred_names.add(f"{v}_no")
+        preferred_names.add(f"{v}_kod")
+    for col in cols:
+        if col in preferred_names and _is_unique_notna(col):
+            return col
+
+    # 3. Öncelik: herhangi bir benzersiz *_id / *_no / *_kod sütunu
+    for col in cols:
+        if col.endswith(pk_suffixes) and _is_unique_notna(col):
+            return col
+    return None
+
+
+def detect_foreign_keys(tables: dict[str, pd.DataFrame], verify_subset: bool = True) -> list[dict[str, str]]:
+    """PK/FK sütun adlarına ve isteğe bağlı değer kapsama oranına bakarak tablolar arası FK ilişkilerini tespit eder."""
+    pk_by_table: dict[str, str] = {}
+    fk_name_map: dict[str, tuple[str, str]] = {}
+    for tname, df in tables.items():
+        pk_col = detect_primary_key(tname, df)
+        if not pk_col:
+            continue
+        pk_by_table[tname] = pk_col
+        if pk_col != "id":
+            fk_name_map.setdefault(pk_col, (tname, pk_col))
+        for variant in _singular_variants(tname):
+            fk_name_map.setdefault(f"{variant}_id", (tname, pk_col))
+            if pk_col.endswith(("_no", "_kod", "_kodu")):
+                suffix = "_" + pk_col.split("_")[-1]
+                fk_name_map.setdefault(f"{variant}{suffix}", (tname, pk_col))
+
+    fks: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for tname, df in tables.items():
+        own_pk = pk_by_table.get(tname)
+        for col in df.columns:
+            if col == own_pk:
+                continue
+            target = fk_name_map.get(col)
+            if not target:
+                continue
+            to_table, to_col = target
+            if to_table == tname:
+                continue
+            if verify_subset:
+                child_vals = df[col].dropna()
+                parent_vals = tables[to_table][to_col].dropna()
+                if not child_vals.empty and not parent_vals.empty:
+                    # Yanlış pozitif FK kısıtlarını önlemek için tip uyumu ve kapsama kontrolü
+                    if not set(child_vals.tolist()).issubset(set(parent_vals.tolist())):
+                        continue
+            key = (tname, col, to_table, to_col)
+            if key not in seen:
+                seen.add(key)
+                fks.append({
+                    "from_table": tname,
+                    "from_column": col,
+                    "to_table": to_table,
+                    "to_column": to_col,
+                })
+    return fks
+
+
+def list_user_schemas(dsn: str | None = None) -> list[str]:
+    """PostgreSQL'deki kullanıcı şemalarını (tablo içeren public dahil) listeler."""
+    try:
+        import psycopg
+
+        with psycopg.connect(dsn or DEFAULT_ADMIN_DSN, connect_timeout=2) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT s.schema_name
+                    FROM information_schema.schemata s
+                    WHERE s.schema_name NOT LIKE 'pg_%'
+                      AND s.schema_name <> 'information_schema'
+                      AND (
+                          s.schema_name <> 'public'
+                          OR EXISTS (
+                              SELECT 1
+                              FROM information_schema.tables t
+                              WHERE t.table_schema = 'public'
+                                AND t.table_type = 'BASE TABLE'
+                          )
+                      )
+                    ORDER BY s.schema_name;
+                    """
+                )
+                found = [r[0] for r in cur.fetchall()]
+                return found or ["lab"]
+    except Exception:
+        return ["lab"]
+
+
+def check_schema_integrity(schema_name: str, dsn: str | None = None) -> dict[str, Any]:
+    """Seçili PostgreSQL şemasındaki tüm PK benzersizliği ve FK referans bütünlüğünü canlı kontrol eder."""
+    safe_schema = sanitize_identifier(schema_name, "lab")
+    try:
+        import psycopg
+        from psycopg import sql as psql
+
+        with psycopg.connect(dsn or DEFAULT_ADMIN_DSN, connect_timeout=3) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT table_name
+                    FROM information_schema.tables
+                    WHERE table_schema = %s AND table_type = 'BASE TABLE'
+                    ORDER BY table_name;
+                    """,
+                    (safe_schema,),
+                )
+                tables = [r[0] for r in cur.fetchall()]
+
+                cur.execute(
+                    """
+                    SELECT
+                        c.relname AS table_name,
+                        array_agg(a.attname ORDER BY k.ord) AS pk_cols
+                    FROM pg_constraint con
+                    JOIN pg_class c ON c.oid = con.conrelid
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) ON TRUE
+                    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
+                    WHERE n.nspname = %s AND con.contype = 'p'
+                    GROUP BY c.relname
+                    ORDER BY c.relname;
+                    """,
+                    (safe_schema,),
+                )
+                pk_defs = cur.fetchall()
+
+                pk_results: list[dict[str, Any]] = []
+                for tname, pk_cols in pk_defs:
+                    cur.execute(
+                        psql.SQL("SELECT COUNT(*) FROM {}.{}").format(
+                            psql.Identifier(safe_schema), psql.Identifier(tname)
+                        )
+                    )
+                    total_rows = int(cur.fetchone()[0])
+                    if len(pk_cols) == 1:
+                        distinct_expr = psql.SQL("COUNT(DISTINCT {})").format(psql.Identifier(pk_cols[0]))
+                    else:
+                        tuple_cols = psql.SQL(", ").join(psql.Identifier(c) for c in pk_cols)
+                        distinct_expr = psql.SQL("COUNT(DISTINCT ({}))").format(tuple_cols)
+                    cur.execute(
+                        psql.SQL("SELECT {} FROM {}.{}").format(
+                            distinct_expr, psql.Identifier(safe_schema), psql.Identifier(tname)
+                        )
+                    )
+                    unique_count = int(cur.fetchone()[0])
+                    pk_results.append({
+                        "table": tname,
+                        "columns": list(pk_cols),
+                        "unique_count": unique_count,
+                        "total_rows": total_rows,
+                        "ratio": f"{unique_count}/{total_rows}",
+                        "valid": unique_count == total_rows,
+                    })
+
+                cur.execute(
+                    """
+                    SELECT
+                        cl_src.relname AS from_table,
+                        att_src.attname AS from_column,
+                        cl_tgt.relname AS to_table,
+                        att_tgt.attname AS to_column
+                    FROM pg_constraint con
+                    JOIN pg_class cl_src ON cl_src.oid = con.conrelid
+                    JOIN pg_namespace ns_src ON ns_src.oid = cl_src.relnamespace
+                    JOIN pg_class cl_tgt ON cl_tgt.oid = con.confrelid
+                    JOIN pg_attribute att_src
+                        ON att_src.attrelid = con.conrelid AND att_src.attnum = con.conkey[1]
+                    JOIN pg_attribute att_tgt
+                        ON att_tgt.attrelid = con.confrelid AND att_tgt.attnum = con.confkey[1]
+                    WHERE ns_src.nspname = %s AND con.contype = 'f'
+                    ORDER BY cl_src.relname, att_src.attname;
+                    """,
+                    (safe_schema,),
+                )
+                fk_defs = cur.fetchall()
+
+                fk_results: list[dict[str, Any]] = []
+                for from_t, from_c, to_t, to_c in fk_defs:
+                    cur.execute(
+                        psql.SQL(
+                            "SELECT COUNT(s.{fc}) AS non_null, COUNT(t.{tc}) AS matched "
+                            "FROM {sc}.{ft} s LEFT JOIN {sc}.{tt} t ON s.{fc} = t.{tc} "
+                            "WHERE s.{fc} IS NOT NULL"
+                        ).format(
+                            sc=psql.Identifier(safe_schema),
+                            ft=psql.Identifier(from_t),
+                            fc=psql.Identifier(from_c),
+                            tt=psql.Identifier(to_t),
+                            tc=psql.Identifier(to_c),
+                        )
+                    )
+                    non_null, matched = cur.fetchone()
+                    non_null_i = int(non_null or 0)
+                    matched_i = int(matched or 0)
+                    fk_results.append({
+                        "from_table": from_t,
+                        "from_column": from_c,
+                        "to_table": to_t,
+                        "to_column": to_c,
+                        "matched": matched_i,
+                        "total": non_null_i,
+                        "ratio": f"{matched_i}/{non_null_i}",
+                        "valid": matched_i == non_null_i,
+                    })
+
+        all_valid = (
+            bool(tables)
+            and all(p["valid"] for p in pk_results)
+            and all(f["valid"] for f in fk_results)
+        )
+        return {
+            "schema": safe_schema,
+            "tables": tables,
+            "primary_keys": pk_results,
+            "foreign_keys": fk_results,
+            "all_valid": all_valid,
+            "error": None,
+        }
+    except Exception as exc:
+        return {
+            "schema": safe_schema,
+            "tables": [],
+            "primary_keys": [],
+            "foreign_keys": [],
+            "all_valid": False,
+            "error": str(exc),
+        }
+
+
+def load_dataframes_to_postgres(
+    schema_name: str,
+    tables: dict[str, pd.DataFrame],
+    dsn: str | None = None,
+    approved_fks: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Verilen DataFrame sözlüğünü yeni/hedef PostgreSQL şemasına tablo ve onaylı FK olarak yükler."""
+    import psycopg
+    from psycopg import sql as psql
+
+    safe_schema = sanitize_identifier(schema_name, fallback="ozel_veri")
+    if safe_schema in {"pg_catalog", "information_schema", "public"}:
+        raise ValueError(f"Sistem şeması üzerine yazılamaz: {safe_schema}")
+    if not tables:
+        raise ValueError("Yüklenecek en az bir tablo gerekir.")
+
+    fks = list(approved_fks) if approved_fks is not None else detect_foreign_keys(tables)
+    summary_tables: list[dict[str, Any]] = []
+
+    with psycopg.connect(dsn or DEFAULT_ADMIN_DSN, connect_timeout=5) as conn:
+        with conn.cursor() as cur:
+            cur.execute(psql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(psql.Identifier(safe_schema)))
+
+            # Önce PK sahibi tabloları oluştur
+            ordered_names = sorted(
+                tables.keys(),
+                key=lambda t: sum(1 for fk in fks if fk["from_table"] == t),
+            )
+            for tname in ordered_names:
+                df = tables[tname].copy()
+                safe_table = sanitize_identifier(tname)
+                cur.execute(
+                    psql.SQL("DROP TABLE IF EXISTS {}.{} CASCADE").format(
+                        psql.Identifier(safe_schema),
+                        psql.Identifier(safe_table),
+                    )
+                )
+
+                pk_col = detect_primary_key(safe_table, df)
+                col_defs = []
+                for col in df.columns:
+                    pg_type = infer_pg_type(df[col])
+                    suffix = " PRIMARY KEY" if col == pk_col else ""
+                    col_defs.append(
+                        psql.SQL("{} {}").format(psql.Identifier(col), psql.SQL(pg_type + suffix))
+                    )
+
+                cur.execute(
+                    psql.SQL("CREATE TABLE {}.{} ({})").format(
+                        psql.Identifier(safe_schema),
+                        psql.Identifier(safe_table),
+                        psql.SQL(", ").join(col_defs),
+                    )
+                )
+
+                if not df.empty:
+                    cols_sql = psql.SQL(", ").join(psql.Identifier(c) for c in df.columns)
+                    placeholders = psql.SQL(", ").join(psql.Placeholder() for _ in df.columns)
+                    insert_stmt = psql.SQL("INSERT INTO {}.{} ({}) VALUES ({})").format(
+                        psql.Identifier(safe_schema),
+                        psql.Identifier(safe_table),
+                        cols_sql,
+                        placeholders,
+                    )
+                    rows = [
+                        tuple(None if pd.isna(v) else (v.item() if hasattr(v, "item") else v) for v in row)
+                        for row in df.itertuples(index=False, name=None)
+                    ]
+                    cur.executemany(insert_stmt, rows)
+
+                summary_tables.append({
+                    "table": safe_table,
+                    "rows": len(df),
+                    "columns": list(df.columns),
+                })
+
+            # Tespit edilen Foreign Key kısıtlarını ekle
+            applied_fks = []
+            for fk in fks:
+                cname = sanitize_identifier(f"fk_{fk['from_table']}_{fk['from_column']}")
+                try:
+                    cur.execute(
+                        psql.SQL(
+                            "ALTER TABLE {}.{} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {}.{} ({})"
+                        ).format(
+                            psql.Identifier(safe_schema),
+                            psql.Identifier(fk["from_table"]),
+                            psql.Identifier(cname),
+                            psql.Identifier(fk["from_column"]),
+                            psql.Identifier(safe_schema),
+                            psql.Identifier(fk["to_table"]),
+                            psql.Identifier(fk["to_column"]),
+                        )
+                    )
+                    applied_fks.append(fk)
+                except Exception:
+                    pass
+
+            # Salt okunur sqldene_reader rolü varsa SELECT yetkisi ver (dış PG veritabanlarında olmayabilir)
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = 'sqldene_reader';")
+            if cur.fetchone():
+                cur.execute(
+                    psql.SQL("GRANT USAGE ON SCHEMA {} TO sqldene_reader").format(psql.Identifier(safe_schema))
+                )
+                cur.execute(
+                    psql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO sqldene_reader").format(
+                        psql.Identifier(safe_schema)
+                    )
+                )
+        conn.commit()
+
+    try:
+        from sqldene import veri_setleri as datasets
+
+        datasets.register_dataset(safe_schema)
+    except Exception:
+        pass
+
+    return {
+        "schema": safe_schema,
+        "tables": summary_tables,
+        "foreign_keys": applied_fks,
+    }
+
+
+def parse_directory_tables(directory: str | Path) -> dict[str, pd.DataFrame]:
+    """Yerel bir klasördeki tüm CSV/TSV/XLSX/JSON dosyalarını DataFrame sözlüğüne ayrıştırır."""
+    root = Path(directory)
+    if not root.exists() or not root.is_dir():
+        raise FileNotFoundError(f"Klasör bulunamadı: {root}")
+
+    dfs: dict[str, pd.DataFrame] = {}
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in {".csv", ".tsv", ".xlsx", ".json"}:
+            continue
+        parsed_tables = parse_uploaded_tables(path.name, path.read_bytes())
+        for tname, df in parsed_tables.items():
+            if tname in dfs:
+                dfs[tname] = pd.concat([dfs[tname], df], ignore_index=True)
+            else:
+                dfs[tname] = df
+
+    if not dfs:
+        raise ValueError(f"Klasörde yüklenecek CSV/TSV/XLSX/JSON dosyası bulunamadı: {root}")
+    return dfs
+
+
+def load_directory_to_postgres(
+    directory: str | Path,
+    schema_name: str,
+    dsn: str | None = None,
+    approved_fks: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Yerel bir klasördeki tüm CSV/TSV/XLSX/JSON dosyalarını okur ve yeni PostgreSQL şemasına yükler."""
+    dfs = parse_directory_tables(directory)
+    return load_dataframes_to_postgres(
+        schema_name=schema_name,
+        tables=dfs,
+        dsn=dsn,
+        approved_fks=approved_fks,
+    )
+
+
+def sync_demo_fixture_to_postgres(dsn: str | None = None) -> dict[str, int]:
+    """Gömülü 512 siparişlik DEMO_FIXTURE verisini canlı PostgreSQL lab şemasına yükler."""
+    from kiyaslama import veri_ureticisi as data_factory
+    from sqldene import calisma_zamani as runtime
+
+    target_dsn = dsn or DEFAULT_ADMIN_DSN
+    data_factory.load(runtime.DEMO_FIXTURE, target_dsn)
+    return {k: len(v) for k, v in runtime.DEMO_FIXTURE.items()}
+
+
+def generate_sample_hr_dataset(out_dir: str | Path) -> dict[str, Any]:
+    """Satış dışındaki bir alanı test etmek için gerçekçi İK (HR) CSV + Excel veri seti üretir."""
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(2026)
+
+    departments = pd.DataFrame([
+        {"department_id": 1, "department_name": "Mühendislik", "city": "İstanbul", "annual_budget": 4500000.0},
+        {"department_id": 2, "department_name": "Pazarlama", "city": "İstanbul", "annual_budget": 2100000.0},
+        {"department_id": 3, "department_name": "Finans", "city": "Ankara", "annual_budget": 1800000.0},
+        {"department_id": 4, "department_name": "İnsan Kaynakları", "city": "İzmir", "annual_budget": 1200000.0},
+        {"department_id": 5, "department_name": "Operasyon", "city": "Bursa", "annual_budget": 2600000.0},
+    ])
+
+    first_names = ["Ahmet", "Ayşe", "Mehmet", "Fatma", "Emre", "Zeynep", "Burak", "Elif", "Can", "Selin"]
+    last_names = ["Yılmaz", "Kaya", "Demir", "Çelik", "Şahin", "Aydın", "Öztürk", "Arslan", "Koç", "Kurt"]
+    roles_by_dept = {
+        1: ["Yazılım Mühendisi", "Kıdemli Mühendis", "Veri Bilimci"],
+        2: ["Dijital Pazarlama Uzmanı", "Marka Yöneticisi", "İçerik Stratejisti"],
+        3: ["Finans Analisti", "Muhasebe Uzmanı", "Bütçe Yöneticisi"],
+        4: ["İK Uzmanı", "İşe Alım Uzmanı", "Eğitim Koordinatörü"],
+        5: ["Operasyon Uzmanı", "Lojistik Planlamacı", "Süreç Yöneticisi"],
+    }
+    base_salary = {1: 85000, 2: 62000, 3: 70000, 4: 58000, 5: 60000}
+
+    emp_rows = []
+    for eid in range(1, 31):
+        dept_id = ((eid - 1) % 5) + 1
+        fname = first_names[(eid - 1) % len(first_names)]
+        lname = last_names[((eid - 1) * 3) % len(last_names)]
+        role = rng.choice(roles_by_dept[dept_id])
+        salary = float(base_salary[dept_id] + rng.randint(-6, 18) * 1500)
+        year = rng.choice([2022, 2023, 2024, 2025, 2026])
+        month = rng.randint(1, 11)
+        day = rng.randint(1, 28)
+        emp_rows.append({
+            "employee_id": eid,
+            "full_name": f"{fname} {lname}",
+            "department_id": dept_id,
+            "role_title": role,
+            "salary": salary,
+            "hire_date": f"{year}-{month:02d}-{day:02d}",
+            "is_active": eid % 7 != 0,
+        })
+    employees = pd.DataFrame(emp_rows)
+
+    leave_types = ["Yıllık İzin", "Sağlık İzni", "Mazeret İzni"]
+    leave_statuses = ["approved", "approved", "approved", "pending", "rejected"]
+    leave_rows = []
+    for lid in range(1, 46):
+        leave_rows.append({
+            "leave_id": lid,
+            "employee_id": rng.randint(1, 30),
+            "leave_type": rng.choice(leave_types),
+            "days": rng.randint(1, 10),
+            "leave_date": f"2026-{rng.randint(1, 11):02d}-{rng.randint(1, 28):02d}",
+            "status": rng.choice(leave_statuses),
+        })
+    leaves = pd.DataFrame(leave_rows)
+
+    dept_path = out / "departments.xlsx"
+    emp_path = out / "employees.csv"
+    leave_path = out / "leaves.csv"
+
+    departments.to_excel(dept_path, index=False)
+    employees.to_csv(emp_path, index=False, encoding="utf-8")
+    leaves.to_csv(leave_path, index=False, encoding="utf-8")
+
+    return {
+        "dir": str(out),
+        "files": [str(dept_path), str(emp_path), str(leave_path)],
+        "tables": {
+            "departments": departments,
+            "employees": employees,
+            "leaves": leaves,
+        },
+    }

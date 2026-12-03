@@ -1,0 +1,26 @@
+{
+  "schema": "test_tr_excel",
+  "table_descriptions": {
+    "kategoriler": "test_tr_excel.kategoriler tablosu",
+    "tr_musteri": "test_tr_excel.tr_musteri tablosu",
+    "urunler": "test_tr_excel.urunler tablosu"
+  },
+  "column_descriptions": {
+    "kategoriler": {
+      "kat_id": "Örnek değerler: 1, 2",
+      "ad": "Örnek değerler: Elektronik, Ev"
+    },
+    "tr_musteri": {
+      "musteri_adi": "Örnek değerler: Ahmet Yılmaz, Ayşe Kaya",
+      "sehir": "Örnek değerler: Ankara, İstanbul",
+      "tutar": "Örnek değerler: 890.25, 1250.50"
+    },
+    "urunler": {
+      "urun_id": "Örnek değerler: 10",
+      "kat_id": "Örnek değerler: 1",
+      "fiyat": "Örnek değerler: 4500"
+    }
+  },
+  "business_rules": [],
+  "few_shots": []
+}

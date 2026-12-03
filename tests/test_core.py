@@ -1,6 +1,6 @@
 """Çekirdek modül testleri: Türkçe metin, ek çözümleme, BM25, FK grafı, RAG ve Context Builder 2.0."""
 
-from sqldene import fk_graph, knowledge, rag
+from sqldene import iliski_grafi as fk_graph, bilgi_tabani as knowledge, rag_motoru as rag
 
 
 def test_turkish_normalization_and_stemming() -> None:
