@@ -273,7 +273,13 @@ def data_sources() -> None:
             staged_pks = staged.get("pk_overrides") or {}
             tbl_summary = []
             for tname, df in staged["tables"].items():
-                pk = staged_pks[tname] if tname in staged_pks else loader.detect_primary_key(tname, df)
+                if tname in staged_pks:
+                    pk_raw = staged_pks[tname]
+                    pk_cols = pk_raw if isinstance(pk_raw, list) else ([pk_raw] if pk_raw else [])
+                else:
+                    pk_single = loader.detect_primary_key(tname, df)
+                    pk_cols = [pk_single] if pk_single else []
+                pk_label = ", ".join(pk_cols) if pk_cols else "—"
                 col_types = ", ".join(
                     f"{c} ({staged_overrides.get(f'{tname}.{c}') or loader.infer_pg_type(df[c])})"
                     for c in list(df.columns)[:5]
@@ -284,7 +290,7 @@ def data_sources() -> None:
                     "Tablo": tname,
                     "Satır": len(df),
                     "Sütun": len(df.columns),
-                    "PK Adayı": pk or "—",
+                    "PK Adayı": pk_label,
                     "Örnek Tipler": col_types,
                 })
             st.dataframe(pd.DataFrame(tbl_summary), width="stretch", hide_index=True)
@@ -344,6 +350,16 @@ def data_sources() -> None:
             else:
                 st.caption("Otomatik FK ilişkisi tespit edilmedi; tablolar bağımsız olarak yüklenecek.")
 
+            post_load_target = st.radio(
+                "Yükleme sonrası açılacak ekran",
+                [
+                    "09 · Knowledge Dataset Factory (Sözlük & Kuralları Düzenle)",
+                    "12 · Türkçe Sorgu Laboratuvarı",
+                ],
+                horizontal=True,
+                key="post_load_target",
+            )
+
             if st.button("✅ Onaylı Tablo ve İlişkileri PostgreSQL'e Yükle →", type="primary", key="commit_staged_pg"):
                 try:
                     res = loader.load_dataframes_to_postgres(
@@ -355,17 +371,24 @@ def data_sources() -> None:
                         pk_overrides=staged.get("pk_overrides"),
                     )
                     datasets.register_dataset(res["schema"], display_name=staged.get("display_name", res["schema"]))
+                    new_cat = runtime.live_catalog(dsn=_active_dsn(), schema=res["schema"])
+                    draft_prof = profiles.ensure_profile_from_catalog(res["schema"], new_cat)
                     st.session_state.get("schema_type_overrides", {}).pop(staged["schema"], None)
                     st.session_state.pop("staged_import", None)
                     st.success(
-                        f"`{res['schema']}` şeması PostgreSQL'de oluşturuldu! "
-                        f"({len(res['tables'])} tablo, {len(res['foreign_keys'])} onaylı FK)"
+                        f"`{res['schema']}` şeması PostgreSQL'de oluşturuldu ve bilgi tabanı profili taslağı hazırlandı! "
+                        f"({len(res['tables'])} tablo, {len(res['foreign_keys'])} onaylı FK, "
+                        f"{len(draft_prof.get('business_rules', []))} taslak iş kuralı, "
+                        f"{len(draft_prof.get('few_shots', []))} few-shot örneği)"
                     )
                     st.session_state.pending_schema = res["schema"]
                     st.session_state.pending_sql = None
                     st.session_state.pending_ctx = None
                     st.session_state.question = f"{res['schema']} şemasındaki kayıt özetini göster."
-                    _go("12 · Türkçe Sorgu Laboratuvarı")
+                    if post_load_target.startswith("09"):
+                        _go("09 · Knowledge Dataset Factory")
+                    else:
+                        _go("12 · Türkçe Sorgu Laboratuvarı")
                 except Exception as exc:
                     st.error(f"PostgreSQL yükleme hatası: {exc}")
 
@@ -534,13 +557,16 @@ def schema_mapping() -> None:
             staged["pk_overrides"] = pk_overrides
             staged["detected_fks"] = loader.detect_foreign_keys(staged["tables"], pk_overrides=pk_overrides)
             staged.pop("approved_fks", None)
-            for tname, pk_col in pk_overrides.items():
-                if pk_col and tname in staged["tables"]:
+            for tname, pk_val in pk_overrides.items():
+                if pk_val and tname in staged["tables"]:
                     df_t = staged["tables"][tname]
-                    if pk_col in df_t.columns:
-                        s = df_t[pk_col]
-                        if s.isna().any() or not s.is_unique:
-                            pk_warnings.append(f"`{tname}.{pk_col}` sütununda NULL veya tekrarlayan değer var.")
+                    raw_cols = pk_val if isinstance(pk_val, list) else [pk_val]
+                    pk_cols = [c for c in raw_cols if c in df_t.columns]
+                    if pk_cols:
+                        if df_t[pk_cols].isna().any().any() or df_t.duplicated(subset=pk_cols).any():
+                            pk_warnings.append(
+                                f"`{tname}({', '.join(pk_cols)})` anahtarında NULL veya tekrarlayan satır var."
+                            )
         return overrides, pk_warnings
 
     b1, b2, b3 = st.columns(3)

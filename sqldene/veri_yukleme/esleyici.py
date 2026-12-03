@@ -59,12 +59,20 @@ def dynamic_mappings(
         fks = loader.detect_foreign_keys(tables_map, pk_overrides=pk_overrides)
         fk_map = {(fk["from_table"], fk["from_column"]): f"{fk['to_table']}.{fk['to_column']}" for fk in fks}
         for tname, df in tables_map.items():
-            overridden_pk, pk_val = loader._resolve_pk_override(pk_overrides, tname, df)
-            pk_col = pk_val if overridden_pk else loader.detect_primary_key(tname, df)
+            overridden_pk, pk_cols = loader._resolve_pk_override(pk_overrides, tname, df)
+            if not overridden_pk:
+                single = loader.detect_primary_key(tname, df)
+                pk_cols = [single] if single else []
+            pk_set = set(pk_cols)
             src_prefix = file_names.get(tname, tname) if file_names else tname
             for col in df.columns:
-                is_pk = col == pk_col
-                role = "PK" if is_pk else (f"FK → {fk_map[(tname, col)]}" if (tname, col) in fk_map else "Sütun")
+                is_pk = col in pk_set
+                if is_pk:
+                    role = "PK (Bileşik)" if len(pk_set) > 1 else "PK"
+                elif (tname, col) in fk_map:
+                    role = f"FK → {fk_map[(tname, col)]}"
+                else:
+                    role = "Sütun"
                 raw_col = raw_col_lookup.get((tname, col), col) if raw_col_lookup else col
                 inferred = loader.infer_pg_type(df[col])
                 out.append({
@@ -177,9 +185,9 @@ def extract_type_overrides(rows: list[dict[str, Any]]) -> dict[str, str]:
     return extracted
 
 
-def extract_pk_overrides(rows: list[dict[str, Any]]) -> dict[str, str | None]:
-    """Düzenlenen şema eşleme tablosundan {tablo: PK_sutunu_veya_None} sözlüğünü çıkarır."""
-    pk_map: dict[str, str | None] = {}
+def extract_pk_overrides(rows: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Düzenlenen şema eşleme tablosundan {tablo: [PK_sutunlari]} sözlüğünü (bileşik PK dahil) çıkarır."""
+    pk_map: dict[str, list[str]] = {}
     for row in rows or []:
         target = str(row.get("target") or "").strip()
         parts = [p.strip() for p in target.split(".") if p.strip()]
@@ -189,16 +197,16 @@ def extract_pk_overrides(rows: list[dict[str, Any]]) -> dict[str, str | None]:
             tname, cname = parts[0], parts[1]
         else:
             continue
-        pk_map.setdefault(tname, None)
-        if row.get("pk") and pk_map[tname] is None:
-            pk_map[tname] = cname
+        pk_cols = pk_map.setdefault(tname, [])
+        if row.get("pk") and cname not in pk_cols:
+            pk_cols.append(cname)
     return pk_map
 
 
 def build_staged_catalog(
     schema_name: str,
     tables: dict[str, pd.DataFrame],
-    pk_overrides: dict[str, str | None] | None = None,
+    pk_overrides: dict[str, Any] | None = None,
     fks: list[dict[str, str]] | None = None,
     type_overrides: dict[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -211,8 +219,10 @@ def build_staged_catalog(
         if not isinstance(df, pd.DataFrame):
             continue
         tname = loader.sanitize_identifier(str(raw_tname or "tablo"))
-        overridden_pk, pk_val = loader._resolve_pk_override(pk_overrides, tname, df)
-        pk_col = pk_val if overridden_pk else loader.detect_primary_key(tname, df)
+        overridden_pk, pk_cols = loader._resolve_pk_override(pk_overrides, tname, df)
+        if not overridden_pk:
+            single = loader.detect_primary_key(tname, df)
+            pk_cols = [single] if single else []
         cols_dict: dict[str, dict[str, Any]] = {}
         for col in df.columns:
             col_s = str(col)
@@ -221,7 +231,7 @@ def build_staged_catalog(
             pg_type = loader.normalize_pg_type(ov, fallback=inferred) if ov else inferred
             cols_dict[col_s] = {"type": pg_type}
         cat_tables[tname] = {
-            "primary_keys": [pk_col] if pk_col else [],
+            "primary_keys": pk_cols,
             "columns": cols_dict,
         }
 
@@ -294,23 +304,20 @@ def validate_integrity(
         dfs[loader.sanitize_identifier(str(tname), "tablo")] = df
 
     pk_results: list[dict[str, Any]] = []
-    pk_cols_by_table: dict[str, str] = {}
     for tname, df in dfs.items():
-        overridden_pk, pk_val = loader._resolve_pk_override(pk_overrides, tname, df)
-        if overridden_pk:
-            pk_col = pk_val
-        else:
-            pk_col = loader.detect_primary_key(tname, df)
-            if not pk_col and len(df.columns) > 0:
-                pk_col = df.columns[0]
-        if pk_col:
-            pk_cols_by_table[tname] = pk_col
+        overridden_pk, pk_cols = loader._resolve_pk_override(pk_overrides, tname, df)
+        if not overridden_pk:
+            single = loader.detect_primary_key(tname, df)
+            if not single and len(df.columns) > 0:
+                single = df.columns[0]
+            pk_cols = [single] if single else []
+        if pk_cols:
             total = len(df)
-            non_null = int(df[pk_col].notna().sum())
-            uniq = int(df[pk_col].nunique(dropna=True))
+            non_null = int(df[pk_cols].notna().all(axis=1).sum())
+            uniq = int(df.dropna(subset=pk_cols).drop_duplicates(subset=pk_cols).shape[0])
             pk_results.append({
                 "table": tname,
-                "columns": [pk_col],
+                "columns": pk_cols,
                 "unique_count": uniq,
                 "total_rows": total,
                 "ratio": f"{uniq}/{total}",

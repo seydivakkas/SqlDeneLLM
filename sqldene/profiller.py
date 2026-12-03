@@ -248,13 +248,92 @@ def add_profile_synonym(
     return {"saved": True, "record": entry, "total": len(syns)}
 
 
+def synthesize_initial_business_rules(schema_name: str, catalog_data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Katalogdaki durum sütunları, FK ilişkileri ve PK tanımlarından ilk taslak iş kurallarını üretir."""
+    tables = catalog_data.get("tables") or {}
+    if not tables:
+        return []
+
+    drafts: list[dict[str, Any]] = []
+    idx = 1
+
+    # 1. Durum / statü sütunlarında hariç tutulabilecek değerler için taslak kural
+    status_tokens = ("status", "durum", "state", "aktif", "active")
+    neg_tokens = ("iptal", "cancel", "pasif", "inactive", "deleted", "silindi", "red", "rejected")
+    for tname, tinfo in tables.items():
+        for cname, cinfo in (tinfo.get("columns") or {}).items():
+            low_col = cname.lower()
+            if not any(tok in low_col for tok in status_tokens):
+                continue
+            samples = [str(s).strip() for s in (cinfo.get("samples") or []) if str(s).strip()]
+            matched_neg = [s for s in samples if any(nt in s.lower() for nt in neg_tokens)]
+            if matched_neg:
+                drafts.append({
+                    "id": f"AR{idx:02d}",
+                    "title": f"{tname}.{cname} durum filtresi (taslak)",
+                    "rule": (
+                        f"`{tname}` tablosundaki `{cname}` sütununda {', '.join(matched_neg[:3])} gibi "
+                        "değerler bulunuyor. Toplam/özet sorgularda bu kayıtların hariç tutulup tutulmayacağını "
+                        "kurum iş kuralına göre netleştirin."
+                    ),
+                    "tables": [tname],
+                    "must_contain": "",
+                    "auto_generated": True,
+                })
+                idx += 1
+
+    # 2. FK birleştirme (JOIN) taslağı
+    fks = catalog_data.get("foreign_keys") or []
+    if fks:
+        fk_summary = ", ".join(
+            f"{fk['from_table']}.{fk['from_column']} = {fk['to_table']}.{fk['to_column']}"
+            for fk in fks[:5]
+        )
+        if len(fks) > 5:
+            fk_summary += f" (+{len(fks) - 5} ilişki)"
+        fk_tables = sorted({fk["from_table"] for fk in fks} | {fk["to_table"] for fk in fks})
+        drafts.append({
+            "id": f"AR{idx:02d}",
+            "title": f"{schema_name} onaylı JOIN ilişkileri (taslak)",
+            "rule": f"Çok tablolu sorgularda yalnızca onaylı FK ilişkilerini kullanın: {fk_summary}.",
+            "tables": fk_tables,
+            "must_contain": "",
+            "auto_generated": True,
+        })
+        idx += 1
+
+    # 3. Birincil anahtar (PK) sayım/tekillik taslağı
+    pk_parts: list[str] = []
+    pk_tables: list[str] = []
+    for tname, tinfo in tables.items():
+        pks = tinfo.get("primary_keys") or []
+        if pks:
+            pk_parts.append(f"{tname}({', '.join(pks)})")
+            pk_tables.append(tname)
+    if pk_parts:
+        drafts.append({
+            "id": f"AR{idx:02d}",
+            "title": "Birincil anahtar ile tekil sayım (taslak)",
+            "rule": (
+                f"Kayıt sayısı ve tekil varlık hesaplamalarında birincil anahtarları esas alın: "
+                f"{', '.join(pk_parts[:6])}."
+            ),
+            "tables": pk_tables,
+            "must_contain": "",
+            "auto_generated": True,
+        })
+
+    return drafts
+
+
 def ensure_profile_from_catalog(schema_name: str, catalog_data: dict[str, Any]) -> dict[str, Any]:
-    """Yeni yüklenen bir şema için otomatik sözlük ve RAG-04 few-shot havuzu oluşturur."""
+    """Yeni yüklenen bir şema için otomatik sözlük, taslak iş kuralları ve RAG-04 few-shot havuzu oluşturur."""
     prof = load_profile(schema_name)
     changed = False
     t_descs = prof.setdefault("table_descriptions", {})
     c_descs = prof.setdefault("column_descriptions", {})
     prof.setdefault("synonyms", [])
+    rules = prof.setdefault("business_rules", [])
 
     for tname, tinfo in catalog_data.get("tables", {}).items():
         if tname not in t_descs:
@@ -267,6 +346,15 @@ def ensure_profile_from_catalog(schema_name: str, catalog_data: dict[str, Any]) 
                 base_desc = cinfo.get("description") or f"{cname} ({cinfo.get('type', 'TEXT')})"
                 t_cols[cname] = f"{base_desc} · {sem}" if sem and sem not in base_desc else base_desc
                 changed = True
+
+    if catalog_data.get("tables") and not prof.get("business_rules_initialized"):
+        existing_ids = {r.get("id") for r in rules}
+        for draft in synthesize_initial_business_rules(schema_name, catalog_data):
+            if draft["id"] not in existing_ids:
+                rules.append(draft)
+                existing_ids.add(draft["id"])
+        prof["business_rules_initialized"] = True
+        changed = True
 
     sig = sorted(catalog_data.get("tables", {}).keys())
     existing_shots: list[dict[str, Any]] = prof.get("few_shots", [])

@@ -305,56 +305,69 @@ def detect_primary_key(table_name: str, df: pd.DataFrame) -> str | None:
 
 
 def _resolve_pk_override(
-    pk_overrides: dict[str, str | None] | None,
+    pk_overrides: dict[str, Any] | None,
     table_name: str,
     df: pd.DataFrame,
-) -> tuple[bool, str | None]:
-    """Tablo için PK geçersiz kılma kaydı varsa (True, sütun_veya_None), yoksa (False, None) döndürür."""
+) -> tuple[bool, list[str]]:
+    """Tablo için PK geçersiz kılma kaydı varsa (True, [sütunlar]), yoksa (False, []) döndürür."""
     if not pk_overrides:
-        return False, None
+        return False, []
     safe_t = sanitize_identifier(table_name)
     for key in (table_name, safe_t):
         if key in pk_overrides:
             cand = pk_overrides[key]
             if not cand:
-                return True, None
-            if cand in df.columns:
-                return True, str(cand)
-            safe_cand = sanitize_identifier(str(cand), "sutun")
-            if safe_cand in df.columns:
-                return True, safe_cand
-            return True, None
-    return False, None
+                return True, []
+            raw_list = [cand] if isinstance(cand, str) else list(cand)
+            resolved: list[str] = []
+            for item in raw_list:
+                if not item:
+                    continue
+                if item in df.columns:
+                    col_name = str(item)
+                else:
+                    safe_cand = sanitize_identifier(str(item), "sutun")
+                    if safe_cand not in df.columns:
+                        continue
+                    col_name = safe_cand
+                if col_name not in resolved:
+                    resolved.append(col_name)
+            return True, resolved
+    return False, []
 
 
 def detect_foreign_keys(
     tables: dict[str, pd.DataFrame],
     verify_subset: bool = True,
-    pk_overrides: dict[str, str | None] | None = None,
+    pk_overrides: dict[str, Any] | None = None,
 ) -> list[dict[str, str]]:
     """PK/FK sütun adlarına ve isteğe bağlı değer kapsama oranına bakarak tablolar arası FK ilişkilerini tespit eder."""
-    pk_by_table: dict[str, str] = {}
+    pk_by_table: dict[str, set[str]] = {}
     fk_name_map: dict[str, tuple[str, str]] = {}
     for tname, df in tables.items():
-        overridden, pk_val = _resolve_pk_override(pk_overrides, tname, df)
-        pk_col = pk_val if overridden else detect_primary_key(tname, df)
-        if not pk_col:
+        overridden, pk_cols = _resolve_pk_override(pk_overrides, tname, df)
+        if not overridden:
+            single = detect_primary_key(tname, df)
+            pk_cols = [single] if single else []
+        if not pk_cols:
             continue
-        pk_by_table[tname] = pk_col
-        if pk_col != "id":
-            fk_name_map.setdefault(pk_col, (tname, pk_col))
-        for variant in _singular_variants(tname):
-            fk_name_map.setdefault(f"{variant}_id", (tname, pk_col))
-            if pk_col.endswith(("_no", "_kod", "_kodu")):
-                suffix = "_" + pk_col.split("_")[-1]
-                fk_name_map.setdefault(f"{variant}{suffix}", (tname, pk_col))
+        pk_by_table[tname] = set(pk_cols)
+        if len(pk_cols) == 1:
+            pk_col = pk_cols[0]
+            if pk_col != "id":
+                fk_name_map.setdefault(pk_col, (tname, pk_col))
+            for variant in _singular_variants(tname):
+                fk_name_map.setdefault(f"{variant}_id", (tname, pk_col))
+                if pk_col.endswith(("_no", "_kod", "_kodu")):
+                    suffix = "_" + pk_col.split("_")[-1]
+                    fk_name_map.setdefault(f"{variant}{suffix}", (tname, pk_col))
 
     fks: list[dict[str, str]] = []
     seen: set[tuple[str, str, str, str]] = set()
     for tname, df in tables.items():
-        own_pk = pk_by_table.get(tname)
+        own_pks = pk_by_table.get(tname, set())
         for col in df.columns:
-            if col == own_pk:
+            if col in own_pks:
                 continue
             target = fk_name_map.get(col)
             if not target:
@@ -593,10 +606,12 @@ def load_dataframes_to_postgres(
                     )
                 )
 
-                overridden_pk, pk_val = _resolve_pk_override(pk_overrides, safe_table, df)
+                overridden_pk, pk_cols = _resolve_pk_override(pk_overrides, safe_table, df)
                 if not overridden_pk:
-                    overridden_pk, pk_val = _resolve_pk_override(pk_overrides, tname, df)
-                pk_col = pk_val if overridden_pk else detect_primary_key(safe_table, df)
+                    overridden_pk, pk_cols = _resolve_pk_override(pk_overrides, tname, df)
+                if not overridden_pk:
+                    single_pk = detect_primary_key(safe_table, df)
+                    pk_cols = [single_pk] if single_pk else []
                 col_defs = []
                 col_types_map: dict[str, str] = {}
                 for col in df.columns:
@@ -605,10 +620,12 @@ def load_dataframes_to_postgres(
                     ) or _resolve_type_override(column_type_overrides, tname, col)
                     pg_type = validate_pg_type(override) if override else infer_pg_type(df[col])
                     col_types_map[col] = pg_type
-                    suffix = " PRIMARY KEY" if col == pk_col else ""
                     col_defs.append(
-                        psql.SQL("{} {}").format(psql.Identifier(col), psql.SQL(pg_type + suffix))
+                        psql.SQL("{} {}").format(psql.Identifier(col), psql.SQL(pg_type))
                     )
+                if pk_cols:
+                    pk_idents = psql.SQL(", ").join(psql.Identifier(c) for c in pk_cols)
+                    col_defs.append(psql.SQL("PRIMARY KEY ({})").format(pk_idents))
 
                 cur.execute(
                     psql.SQL("CREATE TABLE {}.{} ({})").format(
@@ -642,7 +659,8 @@ def load_dataframes_to_postgres(
                     "rows": len(df),
                     "columns": list(df.columns),
                     "column_types": col_types_map,
-                    "primary_key": pk_col,
+                    "primary_keys": pk_cols,
+                    "primary_key": pk_cols[0] if len(pk_cols) == 1 else (pk_cols if pk_cols else None),
                 })
 
             # Tespit edilen Foreign Key kısıtlarını ekle
