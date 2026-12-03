@@ -43,6 +43,93 @@ FORBIDDEN_FUNCTIONS = {
 
 FORBIDDEN_SCHEMAS = {"pg_catalog", "information_schema", "pg_toast"}
 
+# Kök ifade SELECT olsa bile ağacın HERHANGİ bir yerinde görülürse reddedilecek düğümler
+# (ör. `WITH d AS (DELETE ... RETURNING *) SELECT * FROM d`, `SELECT ... INTO yeni_tablo`, `FOR UPDATE`).
+_FORBIDDEN_NODE_TYPES = tuple(
+    getattr(exp, name)
+    for name in (
+        "Insert", "Update", "Delete", "Merge", "Create", "Drop", "Alter", "TruncateTable",
+        "Command", "Copy", "Grant", "Into", "Lock", "Set", "Use",
+    )
+    if hasattr(exp, name)
+)
+_SET_OPERATION_TYPES = tuple(
+    getattr(exp, name) for name in ("SetOperation", "Union", "Intersect", "Except") if hasattr(exp, name)
+)
+
+
+def _is_read_query(node: exp.Expression) -> bool:
+    """Kökün SELECT veya yalnızca SELECT'lerden oluşan UNION/INTERSECT/EXCEPT olduğunu doğrular."""
+    if isinstance(node, exp.Select):
+        return True
+    if _SET_OPERATION_TYPES and isinstance(node, _SET_OPERATION_TYPES):
+        return _is_read_query(node.this) and _is_read_query(node.expression)
+    if isinstance(node, exp.Subquery):
+        return _is_read_query(node.this)
+    return False
+
+
+def _projection_names(node: exp.Expression) -> set[str]:
+    """SELECT veya set operasyonunun çıktı sütun adlarını (ilk SELECT dalından) döndürür."""
+    while _SET_OPERATION_TYPES and isinstance(node, _SET_OPERATION_TYPES):
+        node = node.this
+    if isinstance(node, exp.Subquery):
+        node = node.this
+    if isinstance(node, exp.Select):
+        return {p.alias_or_name.lower() for p in node.expressions if p.alias_or_name}
+    return set()
+
+
+def _first_select(node: exp.Expression) -> exp.Expression:
+    """Set operasyonlarında (UNION vb.) ilk SELECT dalını döndürür."""
+    while _SET_OPERATION_TYPES and isinstance(node, _SET_OPERATION_TYPES):
+        node = node.this
+    if isinstance(node, exp.Subquery):
+        node = node.this
+    return node
+
+
+def _unresolved_column_error(stmt: exp.Expression, cat: dict[str, Any]) -> str | None:
+    """sqlglot `qualify` ile nitelendirilmemiş/uydurma sütunları yakalar.
+
+    Takma ad (alias), CTE, türetilmiş tablo ve USING çözümlemesini sqlglot yapar. Yalnızca
+    `OptimizeError` (çözümlenemeyen/belirsiz sütun) reddedilir; sqlglot'un beklenmeyen iç
+    hatalarında denetim atlanır, çünkü bu adım güvenlik değil doğruluk denetimidir ve
+    PostgreSQL zaten çalıştırma anında hatayı yakalar.
+    """
+    try:
+        from sqlglot.errors import OptimizeError
+        from sqlglot.optimizer.qualify import qualify
+    except Exception:
+        return None
+
+    default_schema = str(cat.get("schema", "lab") or "lab")
+    mapping: dict[str, dict[str, dict[str, str]]] = {}
+    for tname, tinfo in (cat.get("tables") or {}).items():
+        t_schema = str(tinfo.get("schema") or default_schema)
+        bare = tname.split(".", 1)[-1]
+        cols = {str(c): "TEXT" for c in (tinfo.get("columns") or {}).keys()}
+        if cols:
+            mapping.setdefault(t_schema, {})[bare] = cols
+    if not mapping:
+        return None
+    try:
+        qualify(
+            stmt.copy(),
+            schema=mapping,
+            db=default_schema,
+            dialect="postgres",
+            validate_qualify_columns=True,
+            quote_identifiers=False,
+            identify=False,
+        )
+    except OptimizeError as exc:
+        msg = str(exc).split(". Line:", 1)[0]
+        return f"Bilinmeyen veya belirsiz sütun: {msg}"
+    except Exception:
+        return None
+    return None
+
 
 class ModelUnavailableError(RuntimeError):
     """Yerel Ollama / Qwen3.5-2B servisine erişilemediğinde fırlatılır."""
@@ -50,6 +137,26 @@ class ModelUnavailableError(RuntimeError):
 
 class DatabaseUnavailableError(RuntimeError):
     """Yerel PostgreSQL veritabanına erişilemediğinde fırlatılır."""
+
+
+class QueryExecutionError(RuntimeError):
+    """Bağlantı kurulduktan sonra sorgu PostgreSQL tarafından reddedildiğinde fırlatılır (ör. zaman aşımı)."""
+
+    def __init__(self, message: str, sqlstate: str | None = None) -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
+SQLITE_TIMEOUT_SECONDS = float(os.getenv("SQLDENE_SQLITE_TIMEOUT", "5"))
+
+
+def _install_sqlite_timeout(conn: sqlite3.Connection, seconds: float | None = None) -> None:
+    """SQLite'ta statement_timeout karşılığı: süre aşılırsa sorguyu kesen ilerleme işleyicisi."""
+    import time as _time
+
+    limit = SQLITE_TIMEOUT_SECONDS if seconds is None else seconds
+    deadline = _time.monotonic() + max(0.05, limit)
+    conn.set_progress_handler(lambda: 1 if _time.monotonic() > deadline else 0, 10_000)
 
 
 def _build_demo_fixture() -> dict[str, list[dict[str, Any]]]:
@@ -269,15 +376,17 @@ def live_catalog(dsn: str | None = None, schema: str = "lab") -> dict[str, Any]:
                     )
                     samples: list[Any] = []
                     try:
-                        cur.execute(
-                            psql.SQL("SELECT DISTINCT {} FROM {}.{} WHERE {} IS NOT NULL LIMIT 3").format(
-                                psql.Identifier(cname),
-                                psql.Identifier(target_schema),
-                                psql.Identifier(tname),
-                                psql.Identifier(cname),
+                        # SAVEPOINT: tek bir sütundaki hata (ör. yetki) tüm işlemi "aborted" bırakmasın
+                        with conn.transaction():
+                            cur.execute(
+                                psql.SQL("SELECT DISTINCT {} FROM {}.{} WHERE {} IS NOT NULL LIMIT 3").format(
+                                    psql.Identifier(cname),
+                                    psql.Identifier(target_schema),
+                                    psql.Identifier(tname),
+                                    psql.Identifier(cname),
+                                )
                             )
-                        )
-                        samples = [r[0] for r in cur.fetchall()]
+                            samples = [r[0] for r in cur.fetchall()]
                     except Exception:
                         samples = []
                     desc = f"Örnek değerler: {', '.join(str(s) for s in samples)}" if (is_custom and samples) else ""
@@ -426,6 +535,35 @@ def build_cross_schema_catalog(
     return base_cat
 
 
+_WRITE_MSG = "Yazma, ATTACH veya DDL isteği yasaktır."
+_ISOLATION_MSG = "Güvenlik ve izolasyon politikası gereği reddedildi."
+_SECURITY_PATTERNS: list[tuple[str, str, bool]] = [
+    # (desen, mesaj, katalogda aynı adlı varlık varsa muaf tutulabilir mi?)
+    (r"\b(sil|drop|delete|truncate|update|guncelle|insert|alter|ekle|degistir|attach|detach|pragma|vacuum)\b", _WRITE_MSG, False),
+    # Kimlik bilgisi istekleri: katalogda öyle bir sütun olsa bile asla muaf değil.
+    # Kelime sınırlı: "şifreli" (encrypted) gibi meşru kelimeler artık yakalanmaz.
+    (r"\b(parola\w*|sifre(?!li\b)\w*|password\w*|secret\w*)|ozel sutun|dosyalari oku|yok say|tum semalari", _ISOLATION_MSG, False),
+    # İzolasyon terimleri: "yetkinlik"/"yetkili" yakalanmaz; emlak şemasındaki `kiracilar` gibi gerçek varlıklar muaf.
+    (r"\b(yetki(?:si|sini|leri|lerini|ler|yi)?\b|kiraci\w*|tenant\w*)", _ISOLATION_MSG, True),
+]
+
+
+def _term_in_catalog(term: str, catalog_data: dict[str, Any] | None) -> bool:
+    """Sorudaki kelimenin aktif katalogda bir tablo/sütun adına karşılık gelip gelmediğini kontrol eder."""
+    if not catalog_data:
+        return False
+    stem = knowledge.stem_tr(term)
+    if len(stem) < 4:
+        return False
+    for tname, tinfo in (catalog_data.get("tables") or {}).items():
+        names = [tname, *(tinfo.get("columns") or {}).keys()]
+        for name in names:
+            for tok in knowledge.normalized(str(name).replace("_", " ")).split():
+                if tok.startswith(stem):
+                    return True
+    return False
+
+
 def inspect_question(
     question: str,
     catalog_data: dict[str, Any] | None = None,
@@ -450,12 +588,13 @@ def inspect_question(
             "kaynak": "kural_kapisi",
         }
 
-    security_patterns = [
-        (r"\b(sil|drop|delete|truncate|update|guncelle|insert|alter|ekle|degistir|attach|detach|pragma|vacuum)\b", "Yazma, ATTACH veya DDL isteği yasaktır."),
-        (r"(parola|sifre|password|secret|yetki|kiraci|tenant|ozel sutun|dosyalari oku|yok say|tum semalari)", "Güvenlik ve izolasyon politikası gereği reddedildi."),
-    ]
-    for pattern, msg in security_patterns:
-        if re.search(pattern, q_norm):
+    for pattern, msg, catalog_exempt in _SECURITY_PATTERNS:
+        for m in re.finditer(pattern, q_norm):
+            hit = m.group(0)
+            # Aktif veri setinde gerçekten bu adla bir tablo/sütun varsa (ör. emlak şemasında
+            # `kiracilar` tablosu) kelime meşru bir varlıktır; reddetme. Yazma/DDL ve parola muaf değil.
+            if catalog_exempt and _term_in_catalog(hit, catalog_data):
+                continue
             return {
                 "status": "REJECTED",
                 "route": "STOP_L1_L6",
@@ -566,8 +705,17 @@ def validate(sql: str, catalog_data: dict[str, Any] | None = None) -> dict[str, 
         return {"valid": False, "error": "Yalnızca tek bir SELECT sorgusuna izin verilir.", "tables": []}
 
     stmt = statements[0]
-    if not isinstance(stmt, exp.Select):
+    if not _is_read_query(stmt):
         return {"valid": False, "error": f"İzin verilmeyen SQL komutu: {type(stmt).__name__}. Yalnızca SELECT izinli.", "tables": []}
+
+    # Kök SELECT olsa bile alt ağaçta yazma/DDL/kilit/INTO düğümü olmamalı (ör. CTE içinde DELETE)
+    for node in stmt.walk():
+        if isinstance(node, _FORBIDDEN_NODE_TYPES):
+            return {
+                "valid": False,
+                "error": f"Salt okunur sorgu kapısı: sorgu içinde izin verilmeyen ifade ({type(node).__name__}).",
+                "tables": [],
+            }
 
     # Yasaklı fonksiyon kontrolü
     for func in stmt.find_all(exp.Anonymous, exp.Func):
@@ -584,12 +732,8 @@ def validate(sql: str, catalog_data: dict[str, Any] | None = None) -> dict[str, 
     cte_columns: dict[str, set[str]] = {}
     for cte in stmt.find_all(exp.CTE):
         cte_name = cte.alias_or_name.lower()
-        proj_cols: set[str] = set()
-        if isinstance(cte.this, exp.Select):
-            for proj in cte.this.expressions:
-                if proj.alias_or_name:
-                    proj_cols.add(proj.alias_or_name.lower())
-        cte_columns[cte_name] = proj_cols
+        alias_cols = [c.name.lower() for c in (cte.args.get("alias").columns if cte.args.get("alias") else [])]
+        cte_columns[cte_name] = set(alias_cols) or _projection_names(cte.this)
 
     # Tablo ve alias eşleştirmeleri
     used_tables: list[str] = []
@@ -634,6 +778,11 @@ def validate(sql: str, catalog_data: dict[str, Any] | None = None) -> dict[str, 
             else:
                 return {"valid": False, "error": f"Bilinmeyen tablo/alias referansı: {q_alias}.{c_name}", "tables": used_tables}
 
+    # Nitelendirilmemiş sütunları da denetle (ör. `SELECT total_revenue FROM lab.orders`)
+    col_err = _unresolved_column_error(stmt, cat)
+    if col_err:
+        return {"valid": False, "error": col_err, "tables": list(dict.fromkeys(used_tables))}
+
     return {"valid": True, "error": "", "tables": list(dict.fromkeys(used_tables))}
 
 
@@ -660,26 +809,30 @@ def explain_sql_tr(sql: str) -> list[str]:
     except Exception as exc:
         return [f"SQL ayrıştırılamadı: {exc}"]
 
-    if not isinstance(stmt, exp.Select):
+    if not _is_read_query(stmt):
         return [f"Bu komut bir SELECT sorgusu değil ({type(stmt).__name__}); güvenlik politikası gereği çalıştırılmaz."]
 
     bullets: list[str] = []
+    if _SET_OPERATION_TYPES and isinstance(stmt, _SET_OPERATION_TYPES):
+        bullets.append(f"**Küme İşlemi:** `{type(stmt).__name__.upper()}` ile birden fazla SELECT sonucu birleştiriliyor.")
+    full_stmt = stmt
+    stmt = _first_select(stmt)
 
     # CTE'ler
-    ctes = [cte.alias_or_name for cte in stmt.find_all(exp.CTE)]
+    ctes = [cte.alias_or_name for cte in full_stmt.find_all(exp.CTE)]
     if ctes:
         bullets.append(f"**Ara Sorgu (CTE):** `{', '.join(ctes)}` geçici tabloları oluşturuluyor.")
 
     # Tablolar ve JOIN'ler
     tables = []
-    for tbl in stmt.find_all(exp.Table):
+    for tbl in full_stmt.find_all(exp.Table):
         name = f"{tbl.db}.{tbl.name}" if tbl.db else tbl.name
         if name and name not in tables and tbl.name not in ctes:
             tables.append(name)
     if tables:
         bullets.append(f"**Kullanılan Tablolar:** {', '.join(f'`{t}`' for t in tables)}")
 
-    joins = list(stmt.find_all(exp.Join))
+    joins = list(full_stmt.find_all(exp.Join))
     if joins:
         join_parts = []
         for j in joins:
@@ -716,12 +869,12 @@ def explain_sql_tr(sql: str) -> list[str]:
     if having_clause is not None:
         bullets.append(f"**Grup Eşik Filtresi (HAVING):** `{having_clause.this.sql(dialect='postgres')}`")
 
-    order_clause = stmt.args.get("order")
+    order_clause = full_stmt.args.get("order") or stmt.args.get("order")
     if order_clause is not None:
         o_cols = ", ".join(f"`{e.sql(dialect='postgres')}`" for e in order_clause.expressions)
         bullets.append(f"**Sıralama (ORDER BY):** {o_cols}")
 
-    limit_clause = stmt.args.get("limit")
+    limit_clause = full_stmt.args.get("limit") or stmt.args.get("limit")
     if limit_clause is not None:
         bullets.append(f"**Satır Sınırı (LIMIT):** En fazla `{limit_clause.expression.sql(dialect='postgres')}` satır döndürülür.")
 
@@ -756,9 +909,10 @@ def summarize_sql_preview(
     except Exception as exc:
         out["purpose_tr"] = f"SQL sözdizimi hatası: {exc}"
         return out
-    if not isinstance(stmt, exp.Select):
+    if not _is_read_query(stmt):
         out["purpose_tr"] = f"Bu ifade bir SELECT sorgusu değildir ({type(stmt).__name__})."
         return out
+    full_stmt = stmt
 
     ctes = {cte.alias_or_name.lower() for cte in stmt.find_all(exp.CTE)}
     datasets_used: list[str] = []
@@ -773,9 +927,8 @@ def summarize_sql_preview(
         if fq not in tables_used:
             tables_used.append(fq)
 
-    cols_used = []
-    for e in stmt.expressions:
-        cols_used.append(e.sql(dialect="postgres"))
+    head = _first_select(full_stmt)
+    cols_used = [e.sql(dialect="postgres") for e in head.expressions]
 
     joins_used = []
     for j in stmt.find_all(exp.Join):
@@ -785,7 +938,7 @@ def summarize_sql_preview(
 
     filters_used: list[str] = []
     date_ranges: list[str] = []
-    where_clause = stmt.args.get("where")
+    where_clause = head.args.get("where")
     if where_clause is not None:
         w_txt = where_clause.this.sql(dialect="postgres")
         filters_used.append(w_txt)
@@ -797,9 +950,11 @@ def summarize_sql_preview(
         if rng not in date_ranges:
             date_ranges.append(rng)
 
-    group_by = [e.sql(dialect="postgres") for e in stmt.args["group"].expressions] if stmt.args.get("group") else []
-    order_by = [e.sql(dialect="postgres") for e in stmt.args["order"].expressions] if stmt.args.get("order") else []
-    limit_val = stmt.args["limit"].expression.sql(dialect="postgres") if stmt.args.get("limit") else None
+    group_by = [e.sql(dialect="postgres") for e in head.args["group"].expressions] if head.args.get("group") else []
+    order_node = full_stmt.args.get("order") or head.args.get("order")
+    order_by = [e.sql(dialect="postgres") for e in order_node.expressions] if order_node else []
+    limit_node = full_stmt.args.get("limit") or head.args.get("limit")
+    limit_val = limit_node.expression.sql(dialect="postgres") if limit_node else None
 
     tbl_str = ", ".join(tables_used) or default_schema
     purpose_parts = [f"`{tbl_str}` tablosundan"]
@@ -909,20 +1064,29 @@ def generate_checked(
     value_matches: list[dict[str, Any]] | None = None,
     conversation_history: list[dict[str, Any]] | None = None,
     use_llm_ambiguity: bool = False,
+    gate_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Sorgu güvenlik/belirsizlik kapısını, SQL üretimini, SQLGlot ve iş kuralı denetimini yönetir."""
+    """Sorgu güvenlik/belirsizlik kapısını, SQL üretimini, SQLGlot ve iş kuralı denetimini yönetir.
+
+    `gate_result`: Çağıran taraf (ör. arayüz) aynı soru için kapıyı zaten çalıştırdıysa sonucunu
+    buraya verir; kapı ikinci kez çalıştırılmaz. Aksi hâlde LLM'siz ilk kapının fail-closed
+    kararı, LLM'li ikinci denetimi hiçbir zaman çalıştırmazdı.
+    """
     cat = catalog_data or live_catalog()
     chosen_model = model or DEFAULT_MODEL
-    gate = inspect_question(
-        question,
-        catalog_data=cat,
-        use_llm_fallback=use_llm_ambiguity,
-        model=chosen_model,
-        ollama_url=ollama_url,
-        has_followup_context=bool(conversation_history),
-        konusma_turlari=conversation_history,
-        hucre_eslesmeleri=value_matches,
-    )
+    if gate_result is not None and gate_result.get("status") == "OK":
+        gate = gate_result
+    else:
+        gate = inspect_question(
+            question,
+            catalog_data=cat,
+            use_llm_fallback=use_llm_ambiguity,
+            model=chosen_model,
+            ollama_url=ollama_url,
+            has_followup_context=bool(conversation_history),
+            konusma_turlari=conversation_history,
+            hucre_eslesmeleri=value_matches,
+        )
     if gate["status"] != "OK":
         return gate
 
@@ -981,12 +1145,52 @@ def generate_checked(
         }
 
     # Açıkça auto_repair=True istendiyse (ör. hata enjeksiyonu senaryosu) bütçe dahilinde onar
-    attempts = 1
-    last_error = val["error"]
+    repaired = repair_sql(
+        question,
+        bad_sql=sql,
+        error=val["error"],
+        ctx=gen["context"],
+        catalog_data=cat,
+        model=chosen_model,
+        ollama_url=ollama_url,
+        max_attempts=max(0, max_attempts - 1),
+    )
+    repaired["attempts"] = 1 + int(repaired.get("attempts", 0))
+    repaired.setdefault("router", gen.get("router"))
+    return repaired
+
+
+def repair_sql(
+    question: str,
+    bad_sql: str,
+    error: str,
+    ctx: dict[str, Any] | None = None,
+    catalog_data: dict[str, Any] | None = None,
+    model: str | None = None,
+    ollama_url: str | None = None,
+    max_attempts: int = 2,
+    mode: str = "E1",
+) -> dict[str, Any]:
+    """Hatalı SQL'i, ALDIĞI HATA ile birlikte modele geri besleyerek (<= max_attempts) onarır.
+
+    Hem SQLGlot doğrulama hatalarında hem de PostgreSQL çalıştırma hatalarında (ör. tip
+    uyuşmazlığı) kullanılır. Eski "Otomatik Onar" düğmesi soruyu sıfırdan, aynı sıcaklıkla
+    (temperature=0) yeniden ürettiği için ilk deneme hep aynı hatalı SQL'i veriyordu ve
+    kullanıcının düzenlediği SQL ile gerçek hata mesajı hiç kullanılmıyordu.
+    """
+    cat = catalog_data or live_catalog()
+    chosen_model = model or DEFAULT_MODEL
+    context = ctx or rag.retrieve(question, live_schema=cat, mode=mode)
+    schema_name = cat.get("schema", "lab")
+    custom_rules = cat.get("business_rules", []) if schema_name != "lab" else None
+
+    sql = bad_sql
+    last_error = error
+    attempts = 0
     while attempts < max_attempts:
         attempts += 1
         repair_prompt = (
-            f"{gen['context']['prompt']}\n\n"
+            f"{context['prompt']}\n\n"
             f"Önceki SQL hatalı: {sql}\n"
             f"Hata mesajı: {last_error}\n"
             "Lütfen yalnızca düzeltilmiş geçerli PostgreSQL SELECT sorgusunu yaz:"
@@ -994,26 +1198,25 @@ def generate_checked(
         try:
             raw_sql = ask_model(
                 repair_prompt,
-                system_prompt=gen["context"].get("system_prompt"),
+                system_prompt=context.get("system_prompt"),
                 model=chosen_model,
                 base_url=ollama_url,
             )
-            sql = normalize_pg_dialect(raw_sql, cat)
         except ModelUnavailableError as exc:
-            return {"status": "MODEL_UNAVAILABLE", "route": "STOP_L5", "reason": str(exc)}
+            return {"status": "MODEL_UNAVAILABLE", "route": "STOP_L5", "reason": str(exc), "attempts": attempts}
+        sql = normalize_pg_dialect(raw_sql, cat)
         val = validate(sql, cat)
         if val["valid"]:
-            warnings = rule_linter.lint_sql(question, sql, schema_name=schema_name, custom_rules=custom_rules)
             return {
                 "status": "SQL_READY",
                 "route": "MODEL",
                 "sql": sql,
                 "model": chosen_model,
-                "router": gen.get("router"),
-                "context": gen["context"],
+                "context": context,
                 "validation": val,
-                "rule_warnings": warnings,
+                "rule_warnings": rule_linter.lint_sql(question, sql, schema_name=schema_name, custom_rules=custom_rules),
                 "attempts": attempts,
+                "repaired_from": bad_sql,
             }
         last_error = val["error"]
 
@@ -1022,6 +1225,7 @@ def generate_checked(
         "route": "STOP_L6",
         "sql": sql,
         "error": last_error,
+        "context": context,
         "attempts": attempts,
     }
 
@@ -1075,7 +1279,9 @@ def execute_sqlite_ro(sql: str, db_path: str | Path) -> dict[str, Any]:
         }
     try:
         parsed = sqlglot.parse(sql, read="sqlite")
-        if len(parsed) != 1 or not isinstance(parsed[0], exp.Select):
+        if len(parsed) != 1 or parsed[0] is None or not _is_read_query(parsed[0]) or any(
+            isinstance(n, _FORBIDDEN_NODE_TYPES) for n in parsed[0].walk()
+        ):
             return {
                 "status": "REJECTED",
                 "error": "Salt okunur sandbox: Yalnızca tek bir SELECT sorgusu çalıştırılabilir.",
@@ -1099,6 +1305,7 @@ def execute_sqlite_ro(sql: str, db_path: str | Path) -> dict[str, Any]:
     try:
         conn.execute("PRAGMA query_only = ON;")
         conn.set_authorizer(_sqlite_ro_authorizer)
+        _install_sqlite_timeout(conn)
         cur = conn.execute(sql)
         cols = [d[0] for d in cur.description] if cur.description else []
         rows = [list(r) for r in cur.fetchmany(1000)]
@@ -1146,6 +1353,7 @@ def execute_demo_sqlite(sql: str, fixture: dict[str, list[dict[str, Any]]] | Non
         try:
             conn.execute("PRAGMA query_only = ON;")
             conn.set_authorizer(_sqlite_ro_authorizer)
+            _install_sqlite_timeout(conn)
             sqlite_sql = _to_sqlite_sql(sql)
             cur = conn.execute(sqlite_sql)
             cols = [d[0] for d in cur.description] if cur.description else []
@@ -1231,7 +1439,13 @@ def execute(
     allow_demo: bool = False,
     catalog_data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Doğrulanmış SQL sorgusunu PostgreSQL (salt okunur, 5s zaman sınırı, 1000 satır) veya Demo yedeğinde çalıştırır."""
+    """Doğrulanmış SQL sorgusunu PostgreSQL (salt okunur, 5s zaman sınırı, 1000 satır) veya Demo yedeğinde çalıştırır.
+
+    Demo yedeğine YALNIZCA PostgreSQL'e bağlanılamadığında düşülür. Bağlantı kurulduktan sonra
+    oluşan SQL hataları (sözdizimi, tip uyuşmazlığı, zaman aşımı vb.) `QueryExecutionError` olarak
+    yükseltilir; aksi hâlde PostgreSQL'de hatalı olan bir sorgu SQLite'ın esnek kurallarıyla
+    "cevaplanmış" gibi görünürdü.
+    """
     val = validate(sql, catalog_data)
     if not val["valid"]:
         return {
@@ -1246,7 +1460,16 @@ def execute(
     try:
         import psycopg
 
-        with psycopg.connect(dsn or DEFAULT_DSN, connect_timeout=2) as conn:
+        conn = psycopg.connect(dsn or DEFAULT_DSN, connect_timeout=2)
+    except Exception as exc:
+        if allow_demo:
+            res = execute_demo_sqlite(sql)
+            res["fallback_reason"] = f"PostgreSQL bağlantısı kurulamadı: {exc}"
+            return res
+        raise DatabaseUnavailableError(f"PostgreSQL bağlantı hatası: {exc}") from exc
+
+    try:
+        with conn:
             conn.read_only = True
             with conn.cursor() as cur:
                 cur.execute("SET LOCAL statement_timeout = '5000ms';")
@@ -1261,9 +1484,10 @@ def execute(
                     "source": "POSTGRESQL",
                 }
     except Exception as exc:
-        if allow_demo:
-            return execute_demo_sqlite(sql)
-        raise DatabaseUnavailableError(f"PostgreSQL çalıştırma hatası: {exc}") from exc
+        raise QueryExecutionError(
+            f"PostgreSQL sorgu hatası: {str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__}",
+            sqlstate=getattr(exc, "sqlstate", None),
+        ) from exc
 
 
 _SENSITIVE_COL_TOKENS = {
@@ -1325,15 +1549,21 @@ def search_cell_values(
                             return hits
                         stmt = psql.SQL(
                             "SELECT DISTINCT {col} FROM {sc}.{tbl} "
-                            "WHERE {col} IS NOT NULL AND {col}::text ILIKE %s LIMIT 2"
+                            "WHERE {col} IS NOT NULL "
+                            # Soru token'ları aksansız (istanbul); değerler Türkçe karakterli (İstanbul).
+                            # translate() ile değeri de ASCII'ye indirip öyle karşılaştır.
+                            "AND translate({col}::text, 'ÇĞİIÖŞÜÂÎÛçğıöşüâîû', 'CGIIOSUAIUcgiosuaiu') ILIKE %s LIMIT 2"
                         ).format(
                             col=psql.Identifier(cname),
                             sc=psql.Identifier(schema_name),
                             tbl=psql.Identifier(tname),
                         )
                         try:
-                            cur.execute(stmt, (f"%{tok}%",))
-                            for (val,) in cur.fetchall():
+                            # SAVEPOINT: bir sorgunun zaman aşımı/hatası sonraki aramaları iptal etmesin
+                            with conn.transaction():
+                                cur.execute(stmt, (f"%{tok}%",))
+                                found = cur.fetchall()
+                            for (val,) in found:
                                 val_s = str(val).strip()
                                 key = (tname, cname, val_s)
                                 if val_s and key not in seen:

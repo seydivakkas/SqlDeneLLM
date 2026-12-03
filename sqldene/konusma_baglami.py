@@ -18,8 +18,59 @@ _FOLLOWUP_MARKERS = (
 )
 
 
-def is_followup_question(question: str, turns: list[dict[str, Any]]) -> bool:
-    """Yeni sorunun önceki turlara dayalı bir takip sorusu olup olmadığını belirler."""
+_ANAPHORA_MARKERS = (
+    "bunlardan", "bunlarin", "bunlari", "onlarin", "onlari", "bunun", "onun",
+    "peki", "ayrica", "yerine", "ayni",
+)
+_RESTRICTION_STARTERS = ("sadece", "yalnizca", "haric", "disinda")
+
+
+def _has_own_entity(question: str, catalog_data: dict[str, Any] | None) -> bool:
+    """Soru, aktif katalogdaki bir tabloyu/sütunu kendi başına adlandırıyor mu (RAG-01 eşlemesiyle)?
+
+    Değer eşleşmeleri (ör. "İstanbul") sayılmaz; "Sadece İstanbul" hâlâ bir takip sorusudur.
+    """
+    if not catalog_data or not catalog_data.get("tables"):
+        return False
+    try:
+        items = knowledge.dynamic_synonyms_for_catalog(catalog_data, extra_synonyms=catalog_data.get("synonyms"))
+        links = knowledge.query_links(question, items=items)
+    except Exception:
+        return False
+    tables = {str(t).lower() for t in catalog_data["tables"]}
+    date_cols: dict[str, set[str]] = {}
+    for t, tinfo in catalog_data["tables"].items():
+        for c, cinfo in (tinfo.get("columns") or {}).items():
+            if any(k in str(cinfo.get("type", "")).upper() for k in ("DATE", "TIME")):
+                date_cols.setdefault(str(t).lower(), set()).add(str(c).lower())
+    for lnk in links:
+        # Yalnızca varlık/ölçüt eşleşmeleri sayılır; değer, tarih, filtre ve SQL kalıbı eşleşmeleri
+        # ("İstanbul", "2026 yılı", "tamamlanan") tek başına bağımsız bir soru oluşturmaz.
+        if lnk.get("type") not in {"table", "column", "metric"}:
+            continue
+        tgt = str(lnk.get("target", "")).strip().lower()
+        if tgt in tables:
+            return True
+        if re.fullmatch(r"[\w.]+\.\w+", tgt) and tgt.rsplit(".", 1)[0] in tables:
+            t_key, c_key = tgt.rsplit(".", 1)
+            if c_key in date_cols.get(t_key, set()):
+                continue  # "ay", "yıl" → order_date: dönem filtresidir, yeni bir varlık değil
+            return True
+    return False
+
+
+def is_followup_question(
+    question: str,
+    turns: list[dict[str, Any]],
+    catalog_data: dict[str, Any] | None = None,
+) -> bool:
+    """Yeni sorunun önceki turlara dayalı bir takip sorusu olup olmadığını belirler.
+
+    `catalog_data` verilirse: kendi tablosunu/sütununu adlandıran ("Ürünlere göre ciroyu azalan
+    sırada göster") sorular, "azalan/ilk/son" gibi sıralama kelimeleri içerse bile bağımsız
+    sayılır; yalnızca zamir/atıf ("bunların", "peki") ya da başta kısıtlayıcı ("sadece ...")
+    varsa takip sorusudur. Katalog verilmezse eski davranış korunur.
+    """
     if not turns or not question or not question.strip():
         return False
     q_norm = knowledge.normalized(question)
@@ -27,6 +78,12 @@ def is_followup_question(question: str, turns: list[dict[str, Any]]) -> bool:
         return False
 
     words = q_norm.split()
+    if any(w in words for w in _ANAPHORA_MARKERS):
+        return True
+
+    if catalog_data is not None and _has_own_entity(question, catalog_data):
+        return words[0] in _RESTRICTION_STARTERS
+
     for marker in _FOLLOWUP_MARKERS:
         if q_norm.startswith(marker.strip()) or f" {marker.strip()} " in f" {q_norm} ":
             return True
@@ -48,9 +105,10 @@ def resolve_followup(
     turns: list[dict[str, Any]],
     model: str | None = None,
     ollama_url: str | None = None,
+    catalog_data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Takip sorusunu önceki bağlamla birleştirir; yalnızca karmaşık/zamirli sorularda LLM rewrite uygular."""
-    if not is_followup_question(question, turns):
+    if not is_followup_question(question, turns, catalog_data=catalog_data):
         return {
             "is_followup": False,
             "resolved_question": question.strip(),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import date, timedelta
 from typing import Any
@@ -19,9 +20,25 @@ def _add_months(d: date, delta: int) -> date:
     return date(ny, nm + 1, 1)
 
 
+def reference_date() -> date:
+    """Göreli tarihlerin referans günü.
+
+    `SQLDENE_REF_DATE=YYYY-MM-DD` tanımlıysa o gün kullanılır. Sabit demo verisiyle (2026-04..11)
+    çalışan PoC'de "geçen ay" gibi ifadelerin takvim ilerledikçe boş sonuca düşmemesi ve
+    benchmark'ın tekrarlanabilir olması için gereklidir. Tanımlı değilse bugünün tarihi.
+    """
+    raw = os.getenv("SQLDENE_REF_DATE", "").strip()
+    if raw:
+        try:
+            return date.fromisoformat(raw)
+        except ValueError:
+            pass
+    return date.today()
+
+
 def resolve_temporal(question: str, ref_date: date | None = None) -> list[dict[str, Any]]:
     """Sorudaki Türkçe göreli tarih ifadelerini [start_date, end_date) aralıklarına çözümler."""
-    today = ref_date or date.today()
+    today = ref_date or reference_date()
     q_norm = knowledge.normalized(question)
     hints: list[dict[str, Any]] = []
 
@@ -77,8 +94,9 @@ def resolve_temporal(question: str, ref_date: date | None = None) -> list[dict[s
     # Son N gün
     m_days = re.search(r"\bson\s+(\d+)\s+gun\b", q_norm)
     if m_days:
-        n = int(m_days.group(1))
-        start_d = today - timedelta(days=n)
+        n = max(1, int(m_days.group(1)))
+        # Bugün dahil N gün: [bugün-(N-1), yarın). Önceki hâli N+1 gün kapsıyordu.
+        start_d = today - timedelta(days=n - 1)
         nxt = today + timedelta(days=1)
         hints.append({
             "expression": f"son {n} gün",

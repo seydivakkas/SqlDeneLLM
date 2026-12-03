@@ -82,12 +82,17 @@ def test_sqlite_ro_sandbox_and_self_healing(tmp_path: Path, monkeypatch) -> None
     assert calls["n"] == 1
 
 
+def _expected_backend() -> str:
+    # models/ .gitignore'da: yerel E5 indirilmemiş ortamlarda (CI, temiz klon) trigram yedeği beklenir
+    return "e5_local" if rag.DEFAULT_E5_DIR.is_dir() else "trigram_demo"
+
+
 def test_schema_pruning_and_local_e5_backend() -> None:
     hybrid = rag.get_hybrid(force_demo=False)
-    assert hybrid.backend == "e5_local"
+    assert hybrid.backend == _expected_backend()
 
     ctx = rag.retrieve("Müşteri şehirlerini listele", hybrid=hybrid, mode="E1")
-    assert ctx["rag_backend"] == "e5_local"
+    assert ctx["rag_backend"] == _expected_backend()
     assert ctx["pruned_table_count"] >= 0
     for tinfo in ctx["schema"].values():
         for cinfo in tinfo["columns"].values():
@@ -295,7 +300,7 @@ def test_all_four_rag_engines_dynamic_on_unseen_schema(tmp_path: Path, monkeypat
     assert not any("order_items" in lnk["target"] for lnk in ctx["schema_links"])
 
     # RAG-02: Hybrid Retrieval (e5_local + BM25 + RRF)
-    assert ctx["rag_backend"] == "e5_local"
+    assert ctx["rag_backend"] == _expected_backend()
     assert len(ctx["relevant_columns"]) >= 4
     assert ctx["relevant_columns"][0]["bm25"] > 0
 
@@ -359,13 +364,16 @@ def test_profile_full_crud_and_refresh(tmp_path: Path, monkeypatch) -> None:
     assert syn_del["remaining"] == 0
 
     # 3. İş kuralı ekle, güncelle & sil
+    # Profil artık otomatik taslak kurallar (ör. PK tekil sayım) ile başlıyor; kuralı sıraya değil id'ye göre bul
+    rules_before = len(profiles.load_profile("okul")["business_rules"])
     r1 = profiles.add_profile_rule("okul", "Aktiflik", "Yalnız aktif öğrenciler", must_contain="gpa")
     r_upd = profiles.update_profile_rule("okul", r1["id"], "Yüksek Başarı", "GPA >= 2.0 filtresi", must_contain="gpa >=")
     assert r_upd["updated"] is True
-    assert profiles.load_profile("okul")["business_rules"][0]["title"] == "Yüksek Başarı"
+    by_id = {r["id"]: r for r in profiles.load_profile("okul")["business_rules"]}
+    assert by_id[r1["id"]]["title"] == "Yüksek Başarı"
     r_del = profiles.delete_profile_rule("okul", r1["id"])
     assert r_del["deleted"] is True
-    assert r_del["remaining"] == 0
+    assert r_del["remaining"] == rules_before
 
     # 4. Few-shot ekle, sil (AFS01 silindikten sonra geri gelmemeli) & otomatik yenile (kullanıcı örneği korunmalı)
     cfs = profiles.add_profile_few_shot("okul", "Ortalama GPA nedir?", "SELECT AVG(gpa) FROM okul.students;", tables=["students"])

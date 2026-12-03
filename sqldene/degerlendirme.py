@@ -48,7 +48,11 @@ def main(mode: str = "E1", allow_demo: bool = True) -> list[dict[str, Any]]:
             })
             continue
 
-        pred_exec = runtime.execute(gen["sql"], allow_demo=allow_demo)
+        try:
+            pred_exec = runtime.execute(gen["sql"], allow_demo=allow_demo)
+        except runtime.QueryExecutionError as exc:
+            results.append({"id": item["id"], "passed": False, "status": "EXEC_ERROR", "error": str(exc)})
+            continue
         pred_norm = normalize(pred_exec.get("rows", []))
         results.append({
             "id": item["id"],

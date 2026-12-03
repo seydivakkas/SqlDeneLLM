@@ -1350,11 +1350,17 @@ def _run_comparison(
     """Aynı soruyu E0, E1 ve E2 modlarında üretir (hiçbirini çalıştırmaz)."""
     import time
 
-    gate = runtime.inspect_question(question)
+    services = runtime.check_services(dsn=_active_dsn())
+    gate = runtime.inspect_question(
+        question,
+        catalog_data=catalog_data,
+        use_llm_fallback=bool(services["ollama"]),
+        model=model,
+        ollama_url=runtime.DEFAULT_OLLAMA_URL,
+    )
     if gate["status"] != "OK":
         return {m: {**gate, "elapsed": 0.0} for m in MODE_LABELS}
 
-    services = runtime.check_services(dsn=_active_dsn())
     results: dict[str, dict[str, Any]] = {}
     progress = st.progress(0.0, text="Karşılaştırma başlıyor...")
     for i, mode in enumerate(MODE_LABELS):
@@ -1367,6 +1373,7 @@ def _run_comparison(
                 catalog_data=catalog_data,
                 model=model,
                 auto_repair=False,
+                gate_result=gate,
             )
         else:
             # Model kapalıyken sahte SQL üretilmez; yalnızca bağlam farkı gösterilir.
@@ -1391,11 +1398,17 @@ def _run_model_ab(
     """Aynı soru ve bağlam üzerinde iki farklı Ollama modelini yan yana kıyaslar."""
     import time
 
-    gate = runtime.inspect_question(question)
+    services = runtime.check_services(dsn=_active_dsn())
+    gate = runtime.inspect_question(
+        question,
+        catalog_data=catalog_data,
+        use_llm_fallback=bool(services["ollama"]),
+        model=model_a,
+        ollama_url=runtime.DEFAULT_OLLAMA_URL,
+    )
     if gate["status"] != "OK":
         return {model_a: {**gate, "elapsed": 0.0}, model_b: {**gate, "elapsed": 0.0}}
 
-    services = runtime.check_services(dsn=_active_dsn())
     out: dict[str, dict[str, Any]] = {}
     for m_name in (model_a, model_b):
         start = time.perf_counter()
@@ -1406,6 +1419,7 @@ def _run_model_ab(
                 catalog_data=catalog_data,
                 model=m_name,
                 auto_repair=False,
+                gate_result=gate,
             )
         else:
             res = {
@@ -1647,6 +1661,29 @@ def _render_live_rag_telemetry(ctx: dict[str, Any], mode_code: str) -> None:
                 st.caption("Bu şema için kayıtlı few-shot yok (⭐ ile ekleyebilirsiniz).")
 
 
+def _heal_pending_sql(bad_sql: str, error: str, catalog_data: dict[str, Any], model: str, mode_code: str) -> None:
+    """Düzenleyicideki (kullanıcının düzenlemiş olabileceği) SQL'i gerçek hata mesajıyla onarır."""
+    eff_q = st.session_state.get("last_resolved_question") or st.session_state.question
+    with st.spinner("Hatalı SQL ve hata mesajı modele geri besleniyor..."):
+        healed = runtime.repair_sql(
+            eff_q,
+            bad_sql=bad_sql,
+            error=error,
+            ctx=st.session_state.get("pending_ctx"),
+            catalog_data=catalog_data,
+            model=model,
+            ollama_url=runtime.DEFAULT_OLLAMA_URL,
+            max_attempts=2,
+            mode=mode_code,
+        )
+    st.session_state.pending_gate = healed
+    st.session_state.last_exec_error = None
+    if healed.get("sql"):
+        st.session_state.pending_sql = healed["sql"]
+        st.session_state.sql_editor_rev += 1
+    st.rerun()
+
+
 def query_lab() -> None:
     active_schema = st.session_state.get("active_schema", "lab")
     active_model = st.session_state.get("active_model", runtime.DEFAULT_MODEL)
@@ -1831,15 +1868,19 @@ def query_lab() -> None:
             active_turns,
             model=active_model,
             ollama_url=runtime.DEFAULT_OLLAMA_URL if services["ollama"] else None,
+            catalog_data=active_cat,
         )
         eff_question = f_res["resolved_question"]
         st.session_state.last_resolved_question = eff_question if f_res["is_followup"] else ""
 
         val_matches = runtime.search_cell_values(eff_question, active_cat, dsn=dsn) if services["postgres"] else []
+        # Kapı tek kez çalışır: SUSPECT sorular Ollama açıksa LLM denetimine gider (fail-closed korunur).
         gate = runtime.inspect_question(
             eff_question,
             catalog_data=active_cat,
-            use_llm_fallback=False,
+            use_llm_fallback=bool(services["ollama"]) and not f_res["is_followup"],
+            model=active_model,
+            ollama_url=runtime.DEFAULT_OLLAMA_URL,
             has_followup_context=f_res["is_followup"],
             konusma_turlari=active_turns,
             hucre_eslesmeleri=val_matches,
@@ -1874,7 +1915,7 @@ def query_lab() -> None:
                         router_override=router_choice,
                         value_matches=val_matches,
                         conversation_history=active_turns if f_res["is_followup"] else None,
-                        use_llm_ambiguity=not f_res["is_followup"],
+                        gate_result=gate,
                     )
                 dur_ms = int((time.perf_counter() - t_start) * 1000)
                 st.session_state.pending_gate = gen
@@ -2021,12 +2062,17 @@ def query_lab() -> None:
                 if not val["valid"]:
                     st.error(f"Geçersiz SQL havuza kaydedilemez: {val['error']}")
                 else:
-                    saved = knowledge.append_few_shot(
-                        question=st.session_state.question,
-                        sql=edited_sql,
-                        tables=val.get("tables", []),
-                        tags=["user_saved", active_schema, mode_code.lower()],
-                    )
+                    fs_question = st.session_state.get("last_resolved_question") or st.session_state.question
+                    if active_schema == "lab" and not cross_enabled:
+                        saved = knowledge.append_few_shot(
+                            question=fs_question,
+                            sql=edited_sql,
+                            tables=val.get("tables", []),
+                            tags=["user_saved", active_schema, mode_code.lower()],
+                        )
+                    else:
+                        # Özel şema örnekleri lab havuzunu (data/few_shot.jsonl) kirletmesin
+                        saved = profiles.add_profile_few_shot(active_schema, fs_question, edited_sql, tables=val.get("tables", []))
                     favs: list[dict[str, Any]] = st.session_state.get("favorites", [])
                     if not any(f["question"] == st.session_state.question and f["sql"] == edited_sql for f in favs):
                         favs.insert(0, {"question": st.session_state.question, "sql": edited_sql, "mode": mode_code})
@@ -2112,25 +2158,19 @@ def query_lab() -> None:
                             model=active_model, status="ERROR", sql=edited_sql, tables=preview["tables"],
                             duration_ms=exec_ms, approval_status="hatali", error_category="EXECUTION_ERROR",
                         )
+                        # Yalnızca gerçek SQL hataları onarılabilir; bağlantı hatası model işi değildir.
+                        if isinstance(exc, runtime.QueryExecutionError):
+                            st.session_state.last_exec_error = {"sql": edited_sql, "error": str(exc)}
                         st.error(f"Sorgu çalıştırma hatası: {exc}")
+
+                exec_err = st.session_state.get("last_exec_error")
+                if exec_err and exec_err.get("sql") == edited_sql:
+                    if st.button("🩹 Çalıştırma Hatasını Onar (hata mesajı modele verilir · Max 2 Deneme)", key="exec_heal_btn"):
+                        _heal_pending_sql(edited_sql, exec_err["error"], active_cat, active_model, mode_code)
             else:
                 st.error(f"SQLGlot Doğrulama Hatası: {val['error']}")
                 if st.button("🩹 Otomatik Onar (Self-Healing · Max 2 Deneme)", key="self_heal_btn"):
-                    with st.spinner("Hata ve şema modele geri besleniyor..."):
-                        healed = runtime.generate_checked(
-                            st.session_state.question,
-                            mode=mode_code,
-                            catalog_data=active_cat,
-                            model=active_model,
-                            auto_repair=True,
-                            max_attempts=3,
-                            router_override=router_choice,
-                        )
-                    st.session_state.pending_gate = healed
-                    if healed.get("sql"):
-                        st.session_state.pending_sql = healed["sql"]
-                        st.session_state.sql_editor_rev += 1
-                    st.rerun()
+                    _heal_pending_sql(edited_sql, val["error"], active_cat, active_model, mode_code)
 
     if st.session_state.get("pending_ctx"):
         with st.expander(f"🧠 Kullanılan RAG & Prompt'u Göster (CB01–CB12) · Mod {st.session_state.pending_ctx.get('mode', mode_code)}", expanded=False):
@@ -2205,7 +2245,7 @@ def query_lab() -> None:
         fb_c1, fb_c2, fb_c3 = st.columns([1, 1, 2])
         if fb_c1.button("👍 Doğru (Few-Shot'a Ekle)", key="fb_good_btn", width="stretch"):
             fb_res = feedback.record_feedback(
-                question=st.session_state.question,
+                question=st.session_state.get("last_resolved_question") or st.session_state.question,
                 sql=st.session_state.last_sql or "",
                 schema_name=active_schema,
                 mode=mode_code,

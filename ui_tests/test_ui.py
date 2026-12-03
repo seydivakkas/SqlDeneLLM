@@ -6,7 +6,7 @@ from streamlit.testing.v1 import AppTest
 
 from arayuz import sayfalar as pages
 
-APP_PATH = Path(__file__).resolve().parent.parent / "app.py"
+APP_PATH = Path(__file__).resolve().parent.parent / "uygulama.py"
 
 
 def test_pages_registry_has_16_pages() -> None:

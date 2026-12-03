@@ -87,6 +87,43 @@ def gercek_secenekler(katalog: dict[str, Any], kategori: str) -> list[str]:
     return list(dict.fromkeys(secenekler))[:4]
 
 
+def _rag01_eslesmeleri(soru: str, katalog: dict[str, Any], ozet: dict[str, Any]) -> tuple[list[str], bool, int]:
+    """RAG-01 kavram eşlemesini (TR sözlük + ek kırpma + örnek değerler) kapıya da uygular.
+
+    Kapı yalnızca İngilizce tablo/sütun adlarını Türkçe soruda aradığında `lab` gibi şemalarda
+    "Ürünleri listele" ya da "kalem başına ortalama net tutar" gibi açık sorular SUSPECT'e
+    düşüyordu; oysa RAG-01 aynı soruyu `products` / `order_items.net_amount` ile eşleyebiliyor.
+    Dönen değerler: eşleşen tablolar, metrik/sayısal sütun eşleşmesi var mı, değer eşleşme sayısı.
+    """
+    tablolar = list((ozet.get("tablolar") or {}).keys())
+    if not tablolar:
+        return [], False, 0
+    try:
+        items = knowledge.dynamic_synonyms_for_catalog(katalog, extra_synonyms=katalog.get("synonyms"))
+        baglantilar = knowledge.query_links(soru, items=items)
+    except Exception:
+        return [], False, 0
+
+    sayisal = {f"{t}.{s}".lower() for t, s in ozet.get("sayisal_sutunlar", [])}
+    eslesen: list[str] = []
+    metrik_var = False
+    deger_sayisi = 0
+    for lnk in baglantilar:
+        hedef = str(lnk.get("target", ""))
+        hedef_low = hedef.lower()
+        tip = str(lnk.get("type", ""))
+        for t in tablolar:
+            if re.search(rf"(?<![\w.]){re.escape(t.lower())}(?!\w)", hedef_low) and t not in eslesen:
+                eslesen.append(t)
+        # Yalnızca gerçekten sayısal bir sütuna bağlanan kavram "ölçüt belirtilmiş" sayılır;
+        # ör. sözlükteki "en iyi müşteri" → customers.customer_name ölçüt değildir.
+        if any(col in hedef_low for col in sayisal):
+            metrik_var = True
+        if tip in {"value", "value_match"}:
+            deger_sayisi += 1
+    return eslesen, metrik_var, deger_sayisi
+
+
 def _eslesen_varliklar(soru_norm: str, ozet: dict[str, Any], hucre_eslesmeleri: list[dict[str, Any]] | None) -> tuple[list[str], int]:
     eslesen_tablolar: list[str] = []
     for t_adi, t_bilgi in ozet["tablolar"].items():
@@ -166,6 +203,11 @@ def incele(
         }
 
     eslesen_tablolar, deger_sayisi = _eslesen_varliklar(soru_norm, ozet, hucre_eslesmeleri)
+    rag_tablolar, rag_metrik_var, rag_deger_sayisi = _rag01_eslesmeleri(soru, kat, ozet)
+    for t in rag_tablolar:
+        if t not in eslesen_tablolar:
+            eslesen_tablolar.append(t)
+    deger_sayisi = max(deger_sayisi, rag_deger_sayisi)
 
     # 3. Karşılaştırma belirsizliği (tek varlık/değerle "karşılaştır")
     if any(k in soru_norm for k in ("karsilastir", "kiyasla", "farki nedir")) and deger_sayisi < 2 and len(eslesen_tablolar) < 2:
@@ -200,7 +242,7 @@ def incele(
         metrik_terimleri.add(knowledge.normalized(kpi.get("name", "")))
         for es in kpi.get("synonyms", []):
             metrik_terimleri.add(knowledge.normalized(es))
-    metrik_var = any(m and m in soru_norm for m in metrik_terimleri)
+    metrik_var = rag_metrik_var or any(m and m in soru_norm for m in metrik_terimleri)
 
     belirsiz_metrik_kaliplari = (
         r"\b(en iyi|en kotu|en basarili|en yuksek|en dusuk|performans|performansi|karlilik)\b",
