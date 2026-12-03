@@ -1,0 +1,12 @@
+{
+  "datasets": {
+    "lab": {
+      "schema": "lab",
+      "display_name": "Örnek Perakende Satış (lab)",
+      "description": "Varsayılan benchmark ve eğitim veri seti (4 tablo, 3 FK).",
+      "created_at": "2026-01-01T00:00:00",
+      "is_default": true
+    }
+  },
+  "cross_relations": []
+}
