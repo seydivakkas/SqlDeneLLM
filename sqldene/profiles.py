@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 from typing import Any
 
-from sqldene import knowledge
+import sqlglot
+
+from sqldene import fk_graph, knowledge
 
 PROFILES_DIR = knowledge.DATA_DIR / "profiles"
 
@@ -29,6 +31,7 @@ def load_profile(schema_name: str) -> dict[str, Any]:
         "schema": schema_name,
         "table_descriptions": {},
         "column_descriptions": {},
+        "synonyms": [],
         "business_rules": [],
         "few_shots": [],
     }
@@ -42,12 +45,212 @@ def save_profile(schema_name: str, profile: dict[str, Any]) -> Path:
     return path
 
 
+def _tr_label(identifier: str) -> str:
+    """Tablo/sütun adını Türkçe soru kalıbı için okunabilir etikete çevirir."""
+    toks = [t for t in identifier.lower().split("_") if t and t not in {"id", "no", "kod"}]
+    mapped = []
+    for tok in toks:
+        tr_list = knowledge._IDENTIFIER_TR_LEXICON.get(tok)
+        mapped.append(tr_list[0] if tr_list else tok)
+    return " ".join(mapped) if mapped else identifier
+
+
+def _is_valid_pg_select(sql: str) -> bool:
+    try:
+        sqlglot.parse_one(sql, read="postgres")
+        return True
+    except Exception:
+        return False
+
+
+def synthesize_few_shots(schema_name: str, catalog_data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Şemanın kendi tablo, sütun, örnek değer ve FK yapısından otomatik Türkçe few-shot SQL üretir."""
+    tables = catalog_data.get("tables", {})
+    if not tables:
+        return []
+
+    fks = fk_graph.infer_virtual_fks(tables, catalog_data.get("foreign_keys", []))
+    fk_cols_by_table: dict[str, set[str]] = {}
+    for fk in fks:
+        fk_cols_by_table.setdefault(fk["from_table"], set()).add(fk["from_column"])
+
+    num_types = ("INT", "NUMERIC", "DECIMAL", "DOUBLE", "REAL", "FLOAT")
+    text_types = ("TEXT", "VARCHAR", "CHAR", "CHARACTER")
+
+    table_info_cache: dict[str, dict[str, Any]] = {}
+    for tname, tinfo in tables.items():
+        cols = tinfo.get("columns", {})
+        pks = set(tinfo.get("primary_keys") or [])
+        fks_here = fk_cols_by_table.get(tname, set())
+        num_cols: list[str] = []
+        cat_cols: list[str] = []
+        label_cols: list[str] = []
+        samples_list: list[tuple[str, str]] = []
+
+        for cname, cinfo in cols.items():
+            dtype = str(cinfo.get("type", "TEXT")).upper()
+            low = cname.lower()
+            is_key = cname in pks or cname in fks_here or low == "id" or low.endswith(("_id", "_no", "_kod"))
+            if any(nt in dtype for nt in num_types) and not is_key:
+                num_cols.append(cname)
+            elif any(tt in dtype for tt in text_types):
+                cat_cols.append(cname)
+                if any(k in low for k in ("name", "ad", "title", "city", "sehir", "specialty", "type")):
+                    label_cols.append(cname)
+                for s in (cinfo.get("samples") or [])[:2]:
+                    if isinstance(s, str) and 2 <= len(s.strip()) <= 40 and not s.strip().isdigit():
+                        samples_list.append((cname, s.strip()))
+
+        table_info_cache[tname] = {
+            "num_cols": num_cols,
+            "cat_cols": cat_cols,
+            "label_col": label_cols[0] if label_cols else (cat_cols[0] if cat_cols else next(iter(cols.keys()), "")),
+            "samples": samples_list,
+        }
+
+    ordered_tables = sorted(
+        tables.keys(),
+        key=lambda t: (-len(table_info_cache[t]["num_cols"]), -len(table_info_cache[t]["cat_cols"]), t),
+    )
+    main_t = ordered_tables[0]
+    main_meta = table_info_cache[main_t]
+    main_tr = _tr_label(main_t)
+
+    candidates: list[dict[str, Any]] = []
+
+    # 1. Ana tablo toplam kayıt sayısı
+    candidates.append({
+        "question": f"Toplam kaç {main_tr} kaydı var?",
+        "sql": f"SELECT COUNT(*) AS toplam_kayit FROM {schema_name}.{main_t};",
+        "tables": [main_t],
+    })
+
+    # 2. Örnek değer filtresi (varsa)
+    for tname in ordered_tables:
+        if table_info_cache[tname]["samples"]:
+            scol, sval = table_info_cache[tname]["samples"][0]
+            safe_val = sval.replace("'", "''")
+            t_tr = _tr_label(tname)
+            candidates.append({
+                "question": f"{sval} için {t_tr} kayıtlarını listele.",
+                "sql": f"SELECT * FROM {schema_name}.{tname} WHERE {scol} = '{safe_val}' LIMIT 20;",
+                "tables": [tname],
+            })
+            break
+
+    # 3. Kategorik dağılım (GROUP BY + COUNT)
+    for tname in ordered_tables:
+        cats = table_info_cache[tname]["cat_cols"]
+        if cats:
+            gcol = cats[-1] if len(cats) > 1 else cats[0]
+            t_tr = _tr_label(tname)
+            c_tr = _tr_label(gcol)
+            candidates.append({
+                "question": f"{c_tr} kırılımına göre {t_tr} sayısını göster.",
+                "sql": f"SELECT {gcol}, COUNT(*) AS kayit_sayisi FROM {schema_name}.{tname} GROUP BY {gcol} ORDER BY kayit_sayisi DESC;",
+                "tables": [tname],
+            })
+            break
+
+    # 4. Sayısal özet (AVG + SUM)
+    if main_meta["num_cols"]:
+        ncol = main_meta["num_cols"][0]
+        n_tr = _tr_label(ncol)
+        candidates.append({
+            "question": f"{main_tr} tablosunda ortalama ve toplam {n_tr} nedir?",
+            "sql": f"SELECT ROUND(AVG({ncol}::numeric), 2) AS ortalama_{ncol}, ROUND(SUM({ncol}::numeric), 2) AS toplam_{ncol} FROM {schema_name}.{main_t};",
+            "tables": [main_t],
+        })
+
+    # 5. FK JOIN + GROUP BY (ilk 2 FK için)
+    for fk in fks[:2]:
+        ft, fc, tt, tc = fk["from_table"], fk["from_column"], fk["to_table"], fk["to_column"]
+        p_label = table_info_cache.get(tt, {}).get("label_col") or tc
+        c_nums = table_info_cache.get(ft, {}).get("num_cols") or []
+        tt_tr = _tr_label(tt)
+        ft_tr = _tr_label(ft)
+        if c_nums:
+            ncol = c_nums[0]
+            n_tr = _tr_label(ncol)
+            q_txt = f"{tt_tr} bazında {ft_tr} sayısı ve ortalama {n_tr} nedir?"
+            sql_txt = (
+                f"SELECT p.{p_label}, COUNT(*) AS adet, ROUND(AVG(c.{ncol}::numeric), 2) AS ortalama_{ncol} "
+                f"FROM {schema_name}.{ft} c "
+                f"JOIN {schema_name}.{tt} p ON c.{fc} = p.{tc} "
+                f"GROUP BY p.{p_label} ORDER BY ortalama_{ncol} DESC;"
+            )
+        else:
+            q_txt = f"{tt_tr} bazında toplam {ft_tr} sayısını azalan sırada göster."
+            sql_txt = (
+                f"SELECT p.{p_label}, COUNT(*) AS adet "
+                f"FROM {schema_name}.{ft} c "
+                f"JOIN {schema_name}.{tt} p ON c.{fc} = p.{tc} "
+                f"GROUP BY p.{p_label} ORDER BY adet DESC;"
+            )
+        candidates.append({"question": q_txt, "sql": sql_txt, "tables": [ft, tt]})
+
+    # 6. En yüksek 5 kayıt (ORDER BY DESC LIMIT 5)
+    if main_meta["num_cols"]:
+        ncol = main_meta["num_cols"][0]
+        lcol = main_meta["label_col"]
+        sel_cols = f"{lcol}, {ncol}" if lcol and lcol != ncol else ncol
+        n_tr = _tr_label(ncol)
+        candidates.append({
+            "question": f"En yüksek {n_tr} değerine sahip ilk 5 {main_tr} kaydını göster.",
+            "sql": f"SELECT {sel_cols} FROM {schema_name}.{main_t} ORDER BY {ncol} DESC LIMIT 5;",
+            "tables": [main_t],
+        })
+
+    shots: list[dict[str, Any]] = []
+    seen_q: set[str] = set()
+    for cand in candidates:
+        q_norm = knowledge.normalized(cand["question"])
+        if q_norm in seen_q or not _is_valid_pg_select(cand["sql"]):
+            continue
+        seen_q.add(q_norm)
+        shots.append({
+            "id": f"AFS{len(shots) + 1:02d}",
+            "question": cand["question"],
+            "sql": cand["sql"],
+            "tables": cand["tables"],
+            "tags": [schema_name, "auto_rag04"],
+            "auto_generated": True,
+        })
+        if len(shots) >= 6:
+            break
+    return shots
+
+
+def add_profile_synonym(
+    schema_name: str,
+    phrase: str,
+    target: str,
+    syn_type: str = "custom",
+) -> dict[str, Any]:
+    """Özel şema profiline Türkçe kavram-sütun eşlemesi (RAG-01) ekler."""
+    prof = load_profile(schema_name)
+    syns: list[dict[str, Any]] = prof.setdefault("synonyms", [])
+    ph_clean = " ".join(phrase.split()).strip()
+    tgt_clean = target.strip()
+    if not ph_clean or not tgt_clean:
+        return {"saved": False, "reason": "Kavram ve hedef alan boş olamaz."}
+    norm_ph = knowledge.normalized(ph_clean)
+    for item in syns:
+        if knowledge.normalized(item.get("phrase", "")) == norm_ph and item.get("target") == tgt_clean:
+            return {"saved": False, "reason": "Bu kavram eşlemesi zaten kayıtlı."}
+    entry = {"phrase": ph_clean, "target": tgt_clean, "type": syn_type}
+    syns.append(entry)
+    save_profile(schema_name, prof)
+    return {"saved": True, "record": entry, "total": len(syns)}
+
+
 def ensure_profile_from_catalog(schema_name: str, catalog_data: dict[str, Any]) -> dict[str, Any]:
-    """Yeni yüklenen bir şema için tablo ve sütun adlarından otomatik başlangıç sözlüğü oluşturur."""
+    """Yeni yüklenen bir şema için otomatik sözlük ve RAG-04 few-shot havuzu oluşturur."""
     prof = load_profile(schema_name)
     changed = False
     t_descs = prof.setdefault("table_descriptions", {})
     c_descs = prof.setdefault("column_descriptions", {})
+    prof.setdefault("synonyms", [])
 
     for tname, tinfo in catalog_data.get("tables", {}).items():
         if tname not in t_descs:
@@ -56,8 +259,20 @@ def ensure_profile_from_catalog(schema_name: str, catalog_data: dict[str, Any]) 
         t_cols = c_descs.setdefault(tname, {})
         for cname, cinfo in tinfo.get("columns", {}).items():
             if cname not in t_cols:
-                t_cols[cname] = cinfo.get("description") or f"{cname} ({cinfo.get('type', 'TEXT')})"
+                sem = knowledge.semantic_tags_for_column(tname, cname, cinfo)
+                base_desc = cinfo.get("description") or f"{cname} ({cinfo.get('type', 'TEXT')})"
+                t_cols[cname] = f"{base_desc} · {sem}" if sem and sem not in base_desc else base_desc
                 changed = True
+
+    sig = sorted(catalog_data.get("tables", {}).keys())
+    existing_shots: list[dict[str, Any]] = prof.get("few_shots", [])
+    has_auto = any(fs.get("auto_generated") for fs in existing_shots)
+    if sig and (prof.get("tables_signature") != sig or not has_auto):
+        user_shots = [fs for fs in existing_shots if not fs.get("auto_generated")]
+        auto_shots = synthesize_few_shots(schema_name, catalog_data)
+        prof["few_shots"] = user_shots + auto_shots
+        prof["tables_signature"] = sig
+        changed = True
 
     if changed:
         save_profile(schema_name, prof)

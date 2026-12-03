@@ -116,6 +116,11 @@ def _page_header(code: str, title: str, subtitle: str) -> None:
 def overview() -> None:
     active_schema = st.session_state.get("active_schema", "lab")
     active_model = st.session_state.get("active_model", runtime.DEFAULT_MODEL)
+    active_cat = runtime.live_catalog(dsn=_active_dsn(), schema=active_schema)
+    sample_qs = rag.sample_questions_for_catalog(active_cat)
+    if st.session_state.get("last_overview_schema") != active_schema:
+        st.session_state.last_overview_schema = active_schema
+        st.session_state.question = sample_qs[0]
     _page_header("01", "Genel Bakış", "Hızlı Türkçe Text-to-SQL sorgulama ve tüm sistem özeti.")
 
     # Açılış sayfasında doğrudan görünen canlı Text-to-SQL alanı
@@ -125,7 +130,7 @@ def overview() -> None:
             "Veritabanına Türkçe sorunuzu yazın:",
             value=st.session_state.question,
             key="overview_quick_q",
-            placeholder="Örn: Şehirlere göre tamamlanan sipariş cirosunu azalan sırada göster.",
+            placeholder=f"Örn: {sample_qs[0]}",
         )
         qb1, qb2 = st.columns([2, 1])
         with qb1:
@@ -138,7 +143,6 @@ def overview() -> None:
                 st.session_state.question = quick_q
                 _go("12 · Türkçe Sorgu Laboratuvarı")
 
-        active_cat = runtime.live_catalog(dsn=_active_dsn(), schema=active_schema)
         if quick_q.strip():
             preview_ctx = rag.retrieve(quick_q, live_schema=active_cat, mode="E1")
             _render_live_rag_telemetry(preview_ctx, "E1")
@@ -485,17 +489,37 @@ def knowledge_factory_page() -> None:
         cat = runtime.live_catalog(dsn=_active_dsn(), schema=active_schema)
         prof = profiles.ensure_profile_from_catalog(active_schema, cat)
         st.info(f"`{active_schema}` şeması satış veri tabanından izole kendi bilgi profilini (`data/profiles/{active_schema}.json`) kullanır.")
-        with st.form("add_custom_rule_form"):
-            st.subheader(f"➕ `{active_schema}` İçin Yeni İş Kuralı Ekle")
-            r_title = st.text_input("Kural Başlığı", placeholder="Örn: Yalnızca Aktif Çalışanlar")
-            r_text = st.text_area("Kural Açıklaması", placeholder="Örn: Maaş ortalamalarında is_active = True olan çalışanlar dahil edilir.")
-            r_must = st.text_input("Denetçi Anahtar İfadesi (Opsiyonel)", placeholder="Örn: is_active")
-            if st.form_submit_button("Kuralı Profile Kaydet", type="primary") and r_text.strip():
-                added = profiles.add_profile_rule(active_schema, r_title, r_text, must_contain=r_must)
-                st.success(f"Kural kaydedildi: {added['id']} — {added['title']}")
-                st.rerun()
+        f_c1, f_c2 = st.columns(2)
+        with f_c1:
+            with st.form("add_custom_rule_form"):
+                st.subheader(f"➕ `{active_schema}` İçin Yeni İş Kuralı Ekle")
+                r_title = st.text_input("Kural Başlığı", placeholder="Örn: Yalnızca Aktif Çalışanlar")
+                r_text = st.text_area("Kural Açıklaması", placeholder="Örn: Maaş ortalamalarında is_active = True olan çalışanlar dahil edilir.")
+                r_must = st.text_input("Denetçi Anahtar İfadesi (Opsiyonel)", placeholder="Örn: is_active")
+                if st.form_submit_button("Kuralı Profile Kaydet", type="primary") and r_text.strip():
+                    added = profiles.add_profile_rule(active_schema, r_title, r_text, must_contain=r_must)
+                    st.success(f"Kural kaydedildi: {added['id']} — {added['title']}")
+                    st.rerun()
+        with f_c2:
+            with st.form("add_custom_synonym_form"):
+                st.subheader(f"🔗 `{active_schema}` İçin RAG-01 Kavram Eşlemesi Ekle")
+                s_phrase = st.text_input("Türkçe Kavram", placeholder="Örn: brüt ücret")
+                s_target = st.text_input("Hedef Tablo / Sütun", placeholder="Örn: employees.salary")
+                if st.form_submit_button("Kavramı Profile Kaydet") and s_phrase.strip() and s_target.strip():
+                    s_res = profiles.add_profile_synonym(active_schema, s_phrase, s_target)
+                    if s_res.get("saved"):
+                        st.success(f"Kavram kaydedildi: `{s_phrase}` → `{s_target}`")
+                        st.rerun()
+                    else:
+                        st.warning(s_res.get("reason", "Kaydedilemedi."))
 
-        p_tab1, p_tab2, p_tab3 = st.tabs(["Otomatik Şema Sözlüğü", f"Özel İş Kuralları ({len(prof.get('business_rules', []))})", f"Özel Few-Shot ({len(prof.get('few_shots', []))})"])
+        dyn_syns = knowledge.dynamic_synonyms_for_catalog(cat, extra_synonyms=prof.get("synonyms"))
+        p_tab1, p_tab2, p_tab3, p_tab4 = st.tabs([
+            "Otomatik Şema Sözlüğü",
+            f"RAG-01 Kavramlar ({len(dyn_syns)})",
+            f"Özel İş Kuralları ({len(prof.get('business_rules', []))})",
+            f"RAG-04 Few-Shot ({len(prof.get('few_shots', []))})",
+        ])
         with p_tab1:
             rows = [
                 {"Tablo": t, "Sütun": c, "Açıklama": desc}
@@ -504,9 +528,20 @@ def knowledge_factory_page() -> None:
             ]
             st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
         with p_tab2:
-            st.dataframe(pd.DataFrame(prof.get("business_rules", [])), width="stretch", hide_index=True)
+            st.dataframe(pd.DataFrame(dyn_syns), width="stretch", hide_index=True)
         with p_tab3:
-            st.dataframe(pd.DataFrame(prof.get("few_shots", [])), width="stretch", hide_index=True)
+            st.dataframe(pd.DataFrame(prof.get("business_rules", [])), width="stretch", hide_index=True)
+        with p_tab4:
+            fs_rows = [
+                {
+                    "ID": fs.get("id"),
+                    "Kaynak": "Otomatik Şema Few-Shot" if fs.get("auto_generated") else "Kullanıcı Onaylı",
+                    "Soru": fs.get("question"),
+                    "SQL": fs.get("sql"),
+                }
+                for fs in prof.get("few_shots", [])
+            ]
+            st.dataframe(pd.DataFrame(fs_rows), width="stretch", hide_index=True)
         return
 
     inv = knowledge_factory.dataset_inventory()
@@ -525,9 +560,19 @@ def knowledge_factory_page() -> None:
 def rag_center() -> None:
     active_schema = st.session_state.get("active_schema", "lab")
     active_cat = runtime.live_catalog(dsn=_active_dsn(), schema=active_schema)
-    _page_header("10", "RAG Bilgi Merkezi (L3)", f"Aktif şema (`{active_schema}`) için 4 RAG bileşeni: Schema Linking, Hybrid Retrieval, FK Graph, Few-Shot.")
+    sample_qs = rag.sample_questions_for_catalog(active_cat)
+    if st.session_state.get("rag_question_schema") != active_schema:
+        st.session_state.rag_question_schema = active_schema
+        st.session_state.rag_question = sample_qs[0]
+    _page_header("10", "RAG Bilgi Merkezi (L3)", f"Aktif şema (`{active_schema}`) için 4 dinamik RAG bileşeni: Schema Linking, Hybrid Retrieval, FK Graph, Few-Shot.")
     q = st.text_input("Örnek Türkçe Soru", value=st.session_state.rag_question)
     st.session_state.rag_question = q
+    q_cols = st.columns(min(3, len(sample_qs)))
+    for i, sq in enumerate(sample_qs[:3]):
+        if q_cols[i].button(f"Örnek {i+1}: {sq[:38]}...", key=f"rag_center_sample_{i}"):
+            st.session_state.rag_question = sq
+            st.rerun()
+
     ctx = rag.retrieve(q, live_schema=active_cat, mode="E1")
     st.info(f"Şema: `{active_schema}` | RAG vektör motoru: `{ctx.get('rag_backend')}` | Seçilen tablolar: {', '.join(ctx['selected_tables'])}")
 
@@ -538,12 +583,24 @@ def rag_center() -> None:
         st.dataframe(pd.DataFrame(ctx["relevant_columns"]), width="stretch", hide_index=True)
     with t3:
         st.markdown(theme.fk_graph_svg(ctx["selected_tables"], catalog_data=active_cat), unsafe_allow_html=True)
+        fk_list = active_cat.get("foreign_keys", [])
+        if fk_list:
+            fk_rows = [
+                {
+                    "Kaynak": f"{fk['from_table']}.{fk['from_column']}",
+                    "Hedef": f"{fk['to_table']}.{fk['to_column']}",
+                    "Kaynak Türü": "Otomatik Sütun Çıkarımı (Inferred FK)" if fk.get("inferred") else "PostgreSQL Constraint",
+                }
+                for fk in fk_list
+            ]
+            st.dataframe(pd.DataFrame(fk_rows), width="stretch", hide_index=True)
         st.write("JOIN Planı:", ctx["join_plan"])
         if ctx["join_ambiguities"]:
             st.warning(f"JOIN Belirsizliği: {ctx['join_ambiguities']}")
     with t4:
         for ex in ctx["few_shot_examples"]:
-            with st.expander(f"{ex['id']} · {ex['question']}"):
+            origin = "Otomatik Şema Few-Shot" if ex.get("auto_generated") else "Kullanıcı Onaylı / Havuz"
+            with st.expander(f"{ex['id']} · [{origin}] · {ex['question']}"):
                 st.code(ex["sql"], language="sql")
 
 
@@ -920,6 +977,15 @@ def query_lab() -> None:
     )
     st.session_state.router_mode = router_choice
 
+    preset_qs = rag.sample_questions_for_catalog(active_cat)
+    if st.session_state.get("last_query_lab_schema") != active_schema:
+        st.session_state.last_query_lab_schema = active_schema
+        if not st.session_state.get("auto_preview_trigger"):
+            st.session_state.question = preset_qs[0]
+            st.session_state.pending_sql = None
+            st.session_state.pending_ctx = None
+            st.session_state.sql_explanation = None
+
     live_ctx = st.session_state.get("pending_ctx")
     if (
         not live_ctx
@@ -939,22 +1005,6 @@ def query_lab() -> None:
     if t_hints:
         st.info("📅 **Göreli Tarih Çözümleme:** " + " | ".join(f"`{h['expression']}` → `{h['start']} .. {h['end']}`" for h in t_hints))
 
-    if active_schema == "hr_demo":
-        preset_qs = [
-            "Departmanlara göre ortalama maaşı azalan sırada göster.",
-            "Mühendislik departmanındaki aktif çalışanların ad ve maaşlarını listele.",
-            "En çok onaylı izin günü kullanan ilk 5 çalışan kim?",
-            "Şehirlere göre toplam çalışan sayısını göster.",
-            "Çalışan kayıtlarını sil.",
-        ]
-    else:
-        preset_qs = [
-            "2026-04 döneminde ciroya göre ilk 3 müşteriyi göster.",
-            "Şehirlere göre toplam ciroyu azalan sırada göster.",
-            "Trabzon için toplam brüt kâr kaç TL?",
-            "En iyi müşteri kim?",
-            "Satış kayıtlarını sil.",
-        ]
     cols = st.columns(len(preset_qs))
     for i, pq in enumerate(preset_qs):
         if cols[i].button(f"Örnek {i+1}", key=f"preset_{i}"):

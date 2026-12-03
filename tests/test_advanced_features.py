@@ -245,3 +245,77 @@ def test_dynamic_mapper_pk_fk_and_svg_graph() -> None:
         assert hr_live["all_valid"] is True
         assert len(hr_live["primary_keys"]) == 3
         assert len(hr_live["foreign_keys"]) >= 2
+
+
+def test_all_four_rag_engines_dynamic_on_unseen_schema(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(profiles, "PROFILES_DIR", tmp_path / "profiles")
+    klinik_cat = {
+        "schema": "klinik",
+        "is_custom_schema": True,
+        "is_live": True,
+        "tables": {
+            "doctors": {
+                "primary_keys": ["doctor_id"],
+                "columns": {
+                    "doctor_id": {"type": "INTEGER", "samples": [1, 2]},
+                    "full_name": {"type": "TEXT", "samples": ["Dr. Ahmet", "Dr. Elif"]},
+                    "specialty": {"type": "TEXT", "samples": ["Kardiyoloji", "Nöroloji"]},
+                },
+            },
+            "patients": {
+                "primary_keys": ["id"],
+                "columns": {
+                    "id": {"type": "INTEGER", "samples": [10, 11]},
+                    "full_name": {"type": "TEXT", "samples": ["Mehmet Can", "Selin Ak"]},
+                    "city": {"type": "TEXT", "samples": ["İstanbul", "Ankara"]},
+                },
+            },
+            "appointments": {
+                "primary_keys": ["appointment_id"],
+                "columns": {
+                    "appointment_id": {"type": "INTEGER", "samples": [100, 101]},
+                    "doctor_id": {"type": "INTEGER", "samples": [1, 2]},
+                    "patient_id": {"type": "INTEGER", "samples": [10, 11]},
+                    "fee": {"type": "NUMERIC", "samples": [850.0, 1200.0]},
+                    "visit_date": {"type": "DATE", "samples": ["2026-11-10"]},
+                },
+            },
+        },
+        "foreign_keys": [],
+    }
+
+    ctx = rag.retrieve(
+        "Kardiyoloji bölümündeki doktorların ortalama muayene ücreti nedir?",
+        live_schema=klinik_cat,
+        mode="E1",
+    )
+    # RAG-01: Schema Linking (örnek değer + Türkçe ek kırpma + EN/TR sözlük)
+    assert len(ctx["schema_links"]) >= 2
+    assert any("Kardiyoloji" in lnk["phrase"] or "doktor" in lnk["phrase"].lower() for lnk in ctx["schema_links"])
+    assert not any("order_items" in lnk["target"] for lnk in ctx["schema_links"])
+
+    # RAG-02: Hybrid Retrieval (e5_local + BM25 + RRF)
+    assert ctx["rag_backend"] == "e5_local"
+    assert len(ctx["relevant_columns"]) >= 4
+    assert ctx["relevant_columns"][0]["bm25"] > 0
+
+    # RAG-03: Foreign Key Graph (resmi FK olmasa bile sanal FK çıkarımı + BFS JOIN)
+    assert len(ctx["join_plan"]) >= 1
+    assert "doctors" in ctx["selected_tables"]
+    assert "appointments" in ctx["selected_tables"]
+
+    # RAG-04: Few-Shot Retrieval (otomatik sentezlenen şemaya özel few-shot)
+    assert len(ctx["few_shot_examples"]) >= 1
+    assert "klinik." in ctx["few_shot_examples"][0]["sql"]
+
+    if runtime.check_services()["postgres"]:
+        hr_cat = runtime.live_catalog(schema="hr_demo")
+        hr_ctx = rag.retrieve(
+            "Mühendislik departmanındaki çalışanların ortalama maaşı nedir?",
+            live_schema=hr_cat,
+            mode="E1",
+        )
+        assert len(hr_ctx["schema_links"]) >= 2
+        assert len(hr_ctx["relevant_columns"]) >= 4
+        assert len(hr_ctx["join_plan"]) >= 1
+        assert len(hr_ctx["few_shot_examples"]) >= 1

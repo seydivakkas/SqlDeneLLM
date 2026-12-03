@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -25,15 +26,19 @@ def get_hybrid(force_demo: bool = False) -> "Hybrid":
 
 
 def catalog(live: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Zenginleştirilmiş veritabanı kataloğunu getirir; özel şemalarda izole profil sözlüğünü uygular."""
+    """Zenginleştirilmiş veritabanı kataloğunu getirir; özel şemalarda izole profil ve sanal FK çıkarımını uygular."""
     if live and (live.get("is_custom_schema") or live.get("schema", "lab") != "lab"):
         schema_name = live.get("schema", "custom")
-        prof = profiles.ensure_profile_from_catalog(schema_name, live)
-        tables = json_copy_tables(live.get("tables", {}), prof)
+        raw_tables = live.get("tables", {})
+        effective_fks = fk_graph.infer_virtual_fks(raw_tables, live.get("foreign_keys", []))
+        enriched_live = {**live, "tables": raw_tables, "foreign_keys": effective_fks}
+        prof = profiles.ensure_profile_from_catalog(schema_name, enriched_live)
+        tables = json_copy_tables(raw_tables, prof)
         return {
             "schema": schema_name,
             "tables": tables,
-            "foreign_keys": live.get("foreign_keys", []),
+            "foreign_keys": effective_fks,
+            "synonyms": prof.get("synonyms", []),
             "business_rules": live.get("business_rules") or prof.get("business_rules", []),
             "few_shots": prof.get("few_shots", []),
             "is_custom_schema": True,
@@ -49,6 +54,8 @@ def catalog(live: dict[str, Any] | None = None) -> dict[str, Any]:
         if tname not in enriched["tables"]:
             enriched["tables"][tname] = tinfo
         else:
+            if tinfo.get("primary_keys"):
+                enriched["tables"][tname]["primary_keys"] = list(tinfo["primary_keys"])
             cols = enriched["tables"][tname].setdefault("columns", {})
             for cname, cinfo in tinfo.get("columns", {}).items():
                 if cname not in cols:
@@ -58,6 +65,10 @@ def catalog(live: dict[str, Any] | None = None) -> dict[str, Any]:
 
     if live.get("foreign_keys"):
         enriched["foreign_keys"] = live["foreign_keys"]
+    enriched["foreign_keys"] = fk_graph.infer_virtual_fks(
+        enriched.get("tables", {}),
+        enriched.get("foreign_keys", []),
+    )
     # Canlıdan gelen sütun örnek değerlerini (samples) koru
     for tname, tinfo in live.get("tables", {}).items():
         if tname in enriched["tables"]:
@@ -82,6 +93,7 @@ def json_copy_tables(live_tables: dict[str, Any], prof: dict[str, Any]) -> dict[
             }
         out[tname] = {
             "description": t_descs.get(tname, tinfo.get("description", "")),
+            "primary_keys": list(tinfo.get("primary_keys", [])),
             "columns": cols,
         }
     return out
@@ -261,9 +273,34 @@ def graph_expand(selected_tables: list[str], fks: list[dict[str, str]]) -> dict[
 def _table_from_target(target: str, known_tables: set[str]) -> list[str]:
     found: list[str] = []
     for t in known_tables:
-        if t in target:
+        if re.search(rf"\b{re.escape(t)}\b", target):
             found.append(t)
     return found
+
+
+def sample_questions_for_catalog(catalog_data: dict[str, Any] | None = None) -> list[str]:
+    """Seçili veritabanı şeması için otomatik örnek Türkçe sorgu listesi üretir."""
+    cat = catalog_data or {}
+    schema_name = cat.get("schema", "lab")
+    is_custom = bool(cat.get("is_custom_schema") or schema_name != "lab")
+    if not is_custom:
+        return [
+            "2026-04 döneminde ciroya göre ilk 3 müşteriyi göster.",
+            "Şehirlere göre tamamlanan sipariş cirosunu azalan sırada göster.",
+            "Geçen ay en çok satan ilk 3 ürün hangileri?",
+            "Müşteri sayısını göster.",
+            "Müşteri kayıtlarını sil.",
+        ]
+
+    shots = list(cat.get("few_shots") or [])
+    if not shots and cat.get("tables"):
+        shots = profiles.synthesize_few_shots(schema_name, cat)
+    questions = [str(s["question"]) for s in shots if s.get("question")][:4]
+    first_table = next(iter((cat.get("tables") or {}).keys()), "tablo")
+    if not questions:
+        questions.append(f"{schema_name}.{first_table} tablosundaki kayıt özetini göster.")
+    questions.append(f"{first_table} kayıtlarını sil.")
+    return questions
 
 
 def retrieve(
@@ -276,17 +313,19 @@ def retrieve(
     mode: str = "E1",
     memo_answer: str | None = None,
 ) -> dict[str, Any]:
-    """7 adımlı RAG sürecini çalıştırır ve Context Builder 2.0 üzerinden bağlam üretir."""
+    """7 adımlı dinamik RAG sürecini (RAG-01..RAG-04) çalıştırır ve Context Builder 2.0 üzerinden bağlam üretir."""
     from sqldene import context
 
     cat = catalog(live_schema)
-    is_custom = bool(cat.get("is_custom_schema") or cat.get("schema", "lab") != "lab")
+    schema_name = cat.get("schema", "lab")
+    is_custom = bool(cat.get("is_custom_schema") or schema_name != "lab")
     engine = hybrid if hybrid is not None else get_hybrid()
     known_tables = set(cat.get("tables", {}).keys())
 
-    # 1. Türkçe kavram eşleştirmesi + Göreli Tarih Çözümleme
-    links = [] if is_custom else knowledge.query_links(question)
-    expanded_q = question if is_custom else knowledge.expand_query(question)
+    # 1. RAG-01: Her şema için dinamik kavram eşleme (ek kırpma + EN/TR sözlük + örnek değerler)
+    syn_items = knowledge.dynamic_synonyms_for_catalog(cat, extra_synonyms=cat.get("synonyms"))
+    links = knowledge.query_links(question, items=syn_items)
+    expanded_q = knowledge.expand_query(question, items=syn_items)
     temporal_hints = temporal.resolve_temporal(question)
 
     seed_tables: list[str] = []
@@ -295,27 +334,32 @@ def retrieve(
             if t not in seed_tables:
                 seed_tables.append(t)
 
-    # Özel şemalarda soru içinde geçen tablo/sütun isimlerini seed olarak yakala
-    if is_custom:
-        q_norm = knowledge.normalized(question)
-        for tname, tinfo in cat.get("tables", {}).items():
-            if tname.lower() in q_norm and tname not in seed_tables:
+    q_norm = knowledge.normalized(question)
+    q_stems = {knowledge.stem_tr(tok) for tok in q_norm.split() if tok}
+    for tname, tinfo in cat.get("tables", {}).items():
+        t_norm = knowledge.normalized(tname.replace("_", " "))
+        if (tname.lower() in q_norm or (t_norm and t_norm in q_norm) or knowledge.stem_tr(tname) in q_stems) and tname not in seed_tables:
+            seed_tables.append(tname)
+        for cname in tinfo.get("columns", {}).keys():
+            c_norm = knowledge.normalized(cname.replace("_", " "))
+            if (cname.lower() in q_norm or (len(c_norm) >= 3 and c_norm in q_norm)) and tname not in seed_tables:
                 seed_tables.append(tname)
-            for cname in tinfo.get("columns", {}).keys():
-                if cname.lower() in q_norm and tname not in seed_tables:
-                    seed_tables.append(tname)
 
-    # 2. İlgili sütunları Hybrid Retrieval ile bul
+    # 2. RAG-02: İlgili sütunları Hybrid Retrieval (BM25 + E5/Trigram + RRF) ile bul
+    fk_cols = {(fk.get("from_table"), fk.get("from_column")) for fk in cat.get("foreign_keys", [])}
     col_docs: list[dict[str, Any]] = []
     for tname, tinfo in cat.get("tables", {}).items():
+        pk_set = set(tinfo.get("primary_keys") or [])
         for cname, cinfo in tinfo.get("columns", {}).items():
             sample_str = " ".join(str(s) for s in cinfo.get("samples", [])[:3])
+            sem_tags = knowledge.semantic_tags_for_column(tname, cname, cinfo)
+            role_hint = "PK primary_key" if cname in pk_set else ("FK foreign_key" if (tname, cname) in fk_cols else "")
             col_docs.append({
                 "table": tname,
                 "column": cname,
                 "type": cinfo.get("type", "TEXT"),
                 "description": cinfo.get("description", ""),
-                "search_text": f"{tname} {cname} {tinfo.get('description', '')} {cinfo.get('description', '')} {sample_str}",
+                "search_text": f"{tname} {cname} {role_hint} {tinfo.get('description', '')} {cinfo.get('description', '')} {sem_tags} {sample_str}",
             })
     ranked_cols = engine.rank(expanded_q, col_docs, top_k=top_k_cols)
 
@@ -327,7 +371,7 @@ def retrieve(
     if not selected_tables:
         selected_tables = list(cat.get("tables", {}).keys())[:2]
 
-    # 4. Foreign Key Graph ile gerekli ara bağlantı tablolarını tamamla
+    # 4. RAG-03: Foreign Key Graph (BFS) ile gerekli ara bağlantı tablolarını tamamla
     join_plan = graph_expand(selected_tables, cat.get("foreign_keys", []))
     final_tables = list(dict.fromkeys(selected_tables + join_plan.get("tables", [])))
 
@@ -341,13 +385,16 @@ def retrieve(
     ]
     selected_rules = engine.rank(expanded_q, rule_docs, top_k=top_k_rules) if rule_docs else []
 
-    # 6. En fazla 3 ilgili SQL örneğini seç (özel şemada kendi profil few-shot'ları kullanılır)
-    q_norm = knowledge.normalized(question)
-    source_shots = cat.get("few_shots", []) if is_custom else knowledge.few_shots()
+    # 6. RAG-04: En fazla 3 ilgili SQL örneğini seç (özel şemada profil + otomatik few-shot'lar)
+    source_shots = (
+        cat.get("few_shots") or profiles.synthesize_few_shots(schema_name, cat)
+        if is_custom
+        else knowledge.few_shots()
+    )
     shot_docs = [
         {
             **fs,
-            "search_text": f"{fs.get('question', '')} {' '.join(fs.get('tags', []))} {' '.join(fs.get('tables', []))}",
+            "search_text": f"{fs.get('question', '')} {fs.get('sql', '')} {' '.join(fs.get('tags', []))} {' '.join(fs.get('tables', []))}",
         }
         for fs in source_shots
         if knowledge.normalized(fs.get("question", "")) != q_norm

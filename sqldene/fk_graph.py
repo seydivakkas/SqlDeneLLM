@@ -131,3 +131,85 @@ def connection_plan(
         "ambiguities": ambiguities,
         "connected": all_connected,
     }
+
+
+def _singular_table_variants(table_name: str) -> list[str]:
+    low = table_name.lower().strip()
+    variants = [low]
+    if low.endswith("ies") and len(low) > 3:
+        variants.append(low[:-3] + "y")
+    if low.endswith("s") and len(low) > 2:
+        variants.append(low[:-1])
+    for suffix in ("lar", "ler"):
+        if low.endswith(suffix) and len(low) > len(suffix) + 1:
+            variants.append(low[: -len(suffix)])
+    return list(dict.fromkeys(variants))
+
+
+def infer_virtual_fks(
+    tables_meta: dict[str, Any],
+    existing_fks: list[dict[str, str]] | None = None,
+) -> list[dict[str, str]]:
+    """Resmi FK kısıtı olmayan tablolarda *_id / id / *_no sütunlarından sanal FK ilişkileri çıkarır."""
+    result: list[dict[str, str]] = []
+    covered: set[tuple[str, str]] = set()
+    for fk in existing_fks or []:
+        ft = fk.get("from_table", "")
+        fc = fk.get("from_column", "")
+        tt = fk.get("to_table", "")
+        tc = fk.get("to_column", "")
+        if ft and fc and tt and tc:
+            result.append({
+                "from_table": ft,
+                "from_column": fc,
+                "to_table": tt,
+                "to_column": tc,
+                "inferred": bool(fk.get("inferred", False)),
+            })
+            covered.add((ft, fc))
+
+    pk_suffixes = ("_id", "_no", "_kod", "_kodu", "_key")
+    pk_by_table: dict[str, str] = {}
+    parent_lookup: dict[str, tuple[str, str]] = {}
+
+    for tname, tinfo in tables_meta.items():
+        cols = list((tinfo.get("columns") or {}).keys())
+        pks = list(tinfo.get("primary_keys") or [])
+        pk_col = pks[0] if pks else None
+        if not pk_col:
+            for c in cols:
+                if c == "id" or c.endswith(pk_suffixes):
+                    pk_col = c
+                    break
+        if not pk_col:
+            continue
+        pk_by_table[tname] = pk_col
+        if pk_col != "id":
+            parent_lookup.setdefault(pk_col, (tname, pk_col))
+        for var in _singular_table_variants(tname):
+            parent_lookup.setdefault(f"{var}_id", (tname, pk_col))
+            if pk_col.endswith(("_no", "_kod", "_kodu")):
+                suf = "_" + pk_col.split("_")[-1]
+                parent_lookup.setdefault(f"{var}{suf}", (tname, pk_col))
+
+    for tname, tinfo in tables_meta.items():
+        own_pk = pk_by_table.get(tname)
+        for cname in (tinfo.get("columns") or {}).keys():
+            if cname == own_pk or (tname, cname) in covered:
+                continue
+            target = parent_lookup.get(cname)
+            if not target:
+                continue
+            ptable, ppk = target
+            if ptable == tname:
+                continue
+            covered.add((tname, cname))
+            result.append({
+                "from_table": tname,
+                "from_column": cname,
+                "to_table": ptable,
+                "to_column": ppk,
+                "inferred": True,
+            })
+
+    return result

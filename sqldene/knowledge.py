@@ -157,7 +157,230 @@ def phrase_index(items: list[dict[str, str]] | None = None) -> list[dict[str, st
     return sorted(enriched, key=lambda x: len(x["normalized"]), reverse=True)
 
 
-def query_links(question: str) -> list[dict[str, str]]:
+_IDENTIFIER_TR_LEXICON: dict[str, list[str]] = {
+    "employee": ["çalışan", "personel", "eleman"],
+    "employees": ["çalışan", "personel", "eleman"],
+    "staff": ["çalışan", "personel", "eleman"],
+    "worker": ["çalışan", "personel", "eleman"],
+    "personnel": ["çalışan", "personel", "eleman"],
+    "department": ["departman", "bölüm", "birim"],
+    "departments": ["departman", "bölüm", "birim"],
+    "dept": ["departman", "bölüm", "birim"],
+    "division": ["departman", "bölüm", "birim"],
+    "unit": ["departman", "bölüm", "birim"],
+    "salary": ["maaş", "ücret", "gelir"],
+    "wage": ["maaş", "ücret", "gelir"],
+    "pay": ["maaş", "ücret", "gelir"],
+    "income": ["maaş", "ücret", "gelir"],
+    "budget": ["bütçe", "ödenek"],
+    "allowance": ["bütçe", "ödenek"],
+    "leave": ["izin", "tatil", "devamsızlık"],
+    "leaves": ["izin", "tatil", "devamsızlık"],
+    "vacation": ["izin", "tatil", "devamsızlık"],
+    "absence": ["izin", "tatil", "devamsızlık"],
+    "days": ["gün", "gün sayısı", "süre"],
+    "day": ["gün", "gün sayısı", "süre"],
+    "duration": ["gün", "gün sayısı", "süre"],
+    "hire": ["işe giriş", "başlangıç"],
+    "hired": ["işe giriş", "başlangıç"],
+    "start": ["işe giriş", "başlangıç"],
+    "role": ["görev", "unvan", "pozisyon"],
+    "title": ["görev", "unvan", "pozisyon"],
+    "position": ["görev", "unvan", "pozisyon"],
+    "job": ["görev", "unvan", "pozisyon"],
+    "active": ["aktif", "faal"],
+    "enabled": ["aktif", "faal"],
+    "patient": ["hasta"],
+    "patients": ["hasta"],
+    "doctor": ["doktor", "hekim"],
+    "doctors": ["doktor", "hekim"],
+    "physician": ["doktor", "hekim"],
+    "visit": ["muayene", "randevu", "ziyaret"],
+    "visits": ["muayene", "randevu", "ziyaret"],
+    "appointment": ["muayene", "randevu", "ziyaret"],
+    "appointments": ["muayene", "randevu", "ziyaret"],
+    "specialty": ["uzmanlık", "branş", "poliklinik", "bölüm"],
+    "clinic": ["uzmanlık", "branş", "poliklinik", "bölüm"],
+    "ward": ["uzmanlık", "branş", "poliklinik", "bölüm"],
+    "student": ["öğrenci"],
+    "students": ["öğrenci"],
+    "course": ["ders", "kurs"],
+    "courses": ["ders", "kurs"],
+    "lesson": ["ders", "kurs"],
+    "class": ["ders", "kurs"],
+    "teacher": ["öğretmen", "eğitmen", "hoca"],
+    "instructor": ["öğretmen", "eğitmen", "hoca"],
+    "professor": ["öğretmen", "eğitmen", "hoca"],
+    "score": ["not", "puan", "skor"],
+    "grade": ["not", "puan", "skor"],
+    "point": ["not", "puan", "skor"],
+    "customer": ["müşteri", "alıcı", "cari"],
+    "customers": ["müşteri", "alıcı", "cari"],
+    "client": ["müşteri", "alıcı", "cari"],
+    "product": ["ürün", "kalem", "malzeme"],
+    "products": ["ürün", "kalem", "malzeme"],
+    "item": ["ürün", "kalem", "malzeme"],
+    "items": ["ürün", "kalem", "malzeme"],
+    "order": ["sipariş"],
+    "orders": ["sipariş"],
+    "invoice": ["fatura"],
+    "invoices": ["fatura"],
+    "bill": ["fatura"],
+    "payment": ["ödeme", "tahsilat"],
+    "payments": ["ödeme", "tahsilat"],
+    "category": ["kategori", "grup", "sınıf"],
+    "categories": ["kategori", "grup", "sınıf"],
+    "group": ["kategori", "grup", "sınıf"],
+    "branch": ["şube", "mağaza"],
+    "store": ["şube", "mağaza"],
+    "shop": ["şube", "mağaza"],
+    "warehouse": ["depo", "stok", "envanter"],
+    "stock": ["depo", "stok", "envanter"],
+    "inventory": ["depo", "stok", "envanter"],
+    "city": ["şehir", "il"],
+    "province": ["şehir", "il"],
+    "country": ["ülke"],
+    "region": ["bölge", "ilçe"],
+    "district": ["bölge", "ilçe"],
+    "amount": ["tutar", "toplam", "ciro", "fiyat", "maliyet", "ücret"],
+    "total": ["tutar", "toplam", "ciro", "fiyat", "maliyet", "ücret"],
+    "revenue": ["tutar", "toplam", "ciro", "fiyat", "maliyet", "ücret"],
+    "price": ["tutar", "toplam", "ciro", "fiyat", "maliyet", "ücret"],
+    "cost": ["tutar", "toplam", "ciro", "fiyat", "maliyet", "ücret"],
+    "fee": ["tutar", "toplam", "ciro", "fiyat", "maliyet", "ücret"],
+    "quantity": ["miktar", "adet", "sayı"],
+    "count": ["miktar", "adet", "sayı"],
+    "qty": ["miktar", "adet", "sayı"],
+    "date": ["tarih", "zaman", "dönem", "yıl", "ay"],
+    "time": ["tarih", "zaman", "dönem", "yıl", "ay"],
+    "created": ["tarih", "zaman", "dönem", "yıl", "ay"],
+    "updated": ["tarih", "zaman", "dönem", "yıl", "ay"],
+    "year": ["tarih", "zaman", "dönem", "yıl", "ay"],
+    "month": ["tarih", "zaman", "dönem", "yıl", "ay"],
+    "status": ["durum", "statü"],
+    "state": ["durum", "statü"],
+    "type": ["tür", "tip", "çeşit"],
+    "kind": ["tür", "tip", "çeşit"],
+    "name": ["ad", "isim", "ad soyad", "soyad"],
+    "full_name": ["ad", "isim", "ad soyad", "soyad"],
+    "first_name": ["ad", "isim", "ad soyad", "soyad"],
+    "last_name": ["ad", "isim", "ad soyad", "soyad"],
+    "approved": ["onaylı", "onaylanan"],
+    "pending": ["bekleyen", "onay bekleyen"],
+    "rejected": ["reddedilen", "iptal", "iptal edilen"],
+    "cancelled": ["reddedilen", "iptal", "iptal edilen"],
+    "canceled": ["reddedilen", "iptal", "iptal edilen"],
+}
+
+
+def _singular_variants_tr(name: str) -> list[str]:
+    low = name.lower().strip()
+    out = [low]
+    if low.endswith("ies") and len(low) > 3:
+        out.append(low[:-3] + "y")
+    if low.endswith("s") and len(low) > 2:
+        out.append(low[:-1])
+    for suf in ("lar", "ler"):
+        if low.endswith(suf) and len(low) > len(suf) + 1:
+            out.append(low[: -len(suf)])
+    return list(dict.fromkeys(out))
+
+
+def semantic_tags_for_column(tname: str, cname: str, cinfo: dict[str, Any]) -> str:
+    """Tablo/sütun adlarından ve örnek değerlerden RAG-02 için Türkçe anlamsal etiketler üretir."""
+    tags: list[str] = []
+    for tok in re.split(r"[_\s]+", f"{tname} {cname}".lower()):
+        if not tok:
+            continue
+        tags.extend(_IDENTIFIER_TR_LEXICON.get(tok, []))
+    full_tok = cname.lower().strip()
+    if full_tok in _IDENTIFIER_TR_LEXICON:
+        tags.extend(_IDENTIFIER_TR_LEXICON[full_tok])
+    for s in (cinfo.get("samples") or [])[:3]:
+        if isinstance(s, str):
+            sv = s.strip()
+            if 2 <= len(sv) <= 40:
+                tags.append(sv)
+                tags.extend(_IDENTIFIER_TR_LEXICON.get(sv.lower(), []))
+    return " ".join(dict.fromkeys(tags))
+
+
+def dynamic_synonyms_for_catalog(
+    catalog_data: dict[str, Any],
+    extra_synonyms: list[dict[str, str]] | None = None,
+) -> list[dict[str, str]]:
+    """Aktif katalogdaki tablo, sütun ve örnek değerlerden şemaya özel kavram eşlemeleri üretir."""
+    schema = catalog_data.get("schema", "lab")
+    is_custom = bool(catalog_data.get("is_custom_schema") or schema != "lab")
+
+    if not is_custom:
+        base_entries: list[dict[str, str]] = list(synonyms()) + list(extra_synonyms or [])
+    else:
+        base_entries = list(extra_synonyms or catalog_data.get("synonyms") or [])
+
+    generated: list[dict[str, str]] = list(base_entries)
+    generic_suffixes = {"id", "no", "kod", "kodu", "key"}
+
+    for tname, tinfo in catalog_data.get("tables", {}).items():
+        t_phrases: list[str] = []
+        for var in _singular_variants_tr(tname):
+            t_phrases.append(var)
+            t_phrases.append(var.replace("_", " "))
+        for tok in tname.lower().split("_"):
+            t_phrases.extend(_IDENTIFIER_TR_LEXICON.get(tok, []))
+        for ph in t_phrases:
+            generated.append({"phrase": ph, "target": tname, "type": "table"})
+
+        for cname, cinfo in tinfo.get("columns", {}).items():
+            col_target = f"{tname}.{cname}"
+            c_phrases: list[str] = []
+            if cname.lower() != "id" and len(cname) >= 3:
+                c_phrases.append(cname)
+                c_phrases.append(cname.replace("_", " "))
+            low_col = cname.lower()
+            if low_col in _IDENTIFIER_TR_LEXICON:
+                c_phrases.extend(_IDENTIFIER_TR_LEXICON[low_col])
+            for tok in low_col.split("_"):
+                if tok in generic_suffixes:
+                    continue
+                c_phrases.extend(_IDENTIFIER_TR_LEXICON.get(tok, []))
+            for ph in c_phrases:
+                generated.append({"phrase": ph, "target": col_target, "type": "column"})
+
+            for s in (cinfo.get("samples") or [])[:3]:
+                if not isinstance(s, str):
+                    continue
+                sv = s.strip()
+                if len(sv) < 2 or len(sv) > 40 or sv.isdigit() or re.match(r"^\d{4}-\d{2}-\d{2}", sv):
+                    continue
+                val_target = f"{tname}.{cname} = '{sv}'"
+                generated.append({"phrase": sv, "target": val_target, "type": "value_match"})
+                for tr_ph in _IDENTIFIER_TR_LEXICON.get(sv.lower(), []):
+                    generated.append({"phrase": tr_ph, "target": val_target, "type": "value_match"})
+
+    deduped: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for entry in generated:
+        ph = str(entry.get("phrase", "")).strip()
+        tgt = str(entry.get("target", "")).strip()
+        norm_ph = normalized(ph)
+        if len(norm_ph) < 2 or not tgt:
+            continue
+        key = (norm_ph, tgt)
+        if key not in seen:
+            seen.add(key)
+            deduped.append({
+                "phrase": ph,
+                "target": tgt,
+                "type": entry.get("type", "concept"),
+            })
+    return deduped
+
+
+def query_links(
+    question: str,
+    items: list[dict[str, str]] | None = None,
+) -> list[dict[str, str]]:
     """Kullanıcı sorusundaki Türkçe kavramları tespit eder (tam ifade + ek kırpma)."""
     q_norm = f" {normalized(question)} "
     q_stem = f" {_stemmed_text(question)} "
@@ -167,7 +390,7 @@ def query_links(question: str) -> list[dict[str, str]]:
     matches: list[dict[str, str]] = []
     seen_targets: set[tuple[str, str]] = set()
 
-    for entry in phrase_index():
+    for entry in phrase_index(items):
         p_norm = entry["normalized"]
         p_stem = entry["stemmed"]
         if not p_norm:
@@ -197,9 +420,12 @@ def query_links(question: str) -> list[dict[str, str]]:
     return matches
 
 
-def expand_query(question: str) -> str:
+def expand_query(
+    question: str,
+    items: list[dict[str, str]] | None = None,
+) -> str:
     """Arama sorusuna tespit edilen teknik tablo ve sütun adlarını ekler."""
-    links = query_links(question)
+    links = query_links(question, items=items)
     targets: list[str] = []
     for link in links:
         t = link["target"]
