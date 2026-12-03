@@ -1,6 +1,7 @@
 # Yerel modeller ve çalışma çıktıları (GitHub'a yüklenmez)
 models/
 outputs/
+outputs/sorgu_gecmisi.jsonl
 
 # Python sanal ortamları ve önbellekler
 .venv/

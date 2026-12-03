@@ -43,6 +43,7 @@ def build_schema(bundle: "ContextBundle", cfg: "ContextConfig") -> "ContextBundl
                 "samples": raw_samples,
             }
         schema_out[tname] = {
+            "schema": tinfo.get("schema", bundle.schema_name),
             "description": _clip(tinfo.get("description", ""), cfg.table_desc_limit),
             "columns": cols_out,
         }
@@ -57,12 +58,19 @@ def build_joins(bundle: "ContextBundle") -> "ContextBundle":
         bundle.join_section = []
         return bundle
 
+    tables_meta = bundle.catalog_data.get("tables", {})
     edges = bundle.join_plan.get("edges", [])
     joins: list[str] = []
     for edge in edges:
+        ft = edge["from_table"]
+        tt = edge["to_table"]
+        fs = edge.get("from_schema") or tables_meta.get(ft, {}).get("schema") or bundle.schema_name
+        ts = edge.get("to_schema") or tables_meta.get(tt, {}).get("schema") or bundle.schema_name
+        ft_clean = ft.split(".", 1)[-1]
+        tt_clean = tt.split(".", 1)[-1]
         joins.append(
-            f"{bundle.schema_name}.{edge['from_table']}.{edge['from_column']} = "
-            f"{bundle.schema_name}.{edge['to_table']}.{edge['to_column']}"
+            f"{fs}.{ft_clean}.{edge['from_column']} = "
+            f"{ts}.{tt_clean}.{edge['to_column']}"
         )
     bundle.join_section = list(dict.fromkeys(joins))
     return bundle
@@ -111,27 +119,43 @@ def prepare_rules(bundle: "ContextBundle", cfg: "ContextConfig") -> "ContextBund
 
 
 def assemble(bundle: "ContextBundle") -> "ContextBundle":
-    """CB10 — Budanmış şema, JOIN planı, hücre değerleri, göreli tarih, iş kuralları ve örneklerden prompt üretir."""
+    """CB10 — Budanmış şema, JOIN, KPI, hücre değerleri, konuşma bağlamı ve örneklerden prompt üretir."""
+    has_cross = bool(bundle.catalog_data.get("cross_relations"))
+    cross_note = (
+        " Birden fazla veri seti birleştirilirken her tablo için mutlaka tam <şema>.<tablo> adını kullan."
+        if has_cross
+        else f" Tablo adlarını şema önekiyle ({bundle.schema_name}.<tablo>) yaz."
+    )
     bundle.system_prompt = (
         "Sen bir PostgreSQL 16 Türkçe Text-to-SQL uzmanısın. "
         "Yalnızca verilen şemadaki tablo ve sütunları kullanarak tek bir geçerli SELECT sorgusu üret. "
-        f"Yazma, silme, ATTACH veya DDL komutları üretme. Tablo adlarını şema önekiyle ({bundle.schema_name}.<tablo>) yaz."
+        "Yazma, silme, ATTACH veya DDL komutları üretme."
+        + cross_note
     )
 
     lines: list[str] = [f"Şema ({bundle.schema_name}):"]
     for tname, tinfo in bundle.schema_section.items():
+        t_schema = tinfo.get("schema", bundle.schema_name)
+        bare_t = tname.split(".", 1)[-1]
         col_parts: list[str] = []
         for cname, cinfo in tinfo.get("columns", {}).items():
             samples = cinfo.get("samples") or []
             sample_txt = f" [Örnek: {', '.join(repr(s) for s in samples[:3])}]" if samples else ""
             desc_txt = f": {cinfo['description']}" if cinfo.get("description") else ""
             col_parts.append(f"{cname} ({cinfo['type']}){desc_txt}{sample_txt}")
-        lines.append(f"- {bundle.schema_name}.{tname}: {tinfo.get('description', '')} | Sütunlar: {', '.join(col_parts)}")
+        lines.append(f"- {t_schema}.{bare_t}: {tinfo.get('description', '')} | Sütunlar: {', '.join(col_parts)}")
 
     if bundle.join_section:
         lines.append("\nJOIN Planı:")
         for j in bundle.join_section:
             lines.append(f"- {j}")
+
+    if bundle.semantic_kpis:
+        lines.append("\nOnaylanmış Semantik KPI Tanımları (MeMo ile çelişirse bunlara öncelik ver):")
+        for kpi in bundle.semantic_kpis[:3]:
+            flt = f" | Zorunlu Filtre: {kpi['mandatory_filters']}" if kpi.get("mandatory_filters") else ""
+            unit = f" ({kpi['unit']})" if kpi.get("unit") else ""
+            lines.append(f"- {kpi['name']}{unit}: Formül=`{kpi['formula']}`{flt} | {kpi.get('description', '')}")
 
     if bundle.value_matches:
         lines.append("\nDoğrulanmış Hücre Değerleri (Veritabanından Eşleşenler):")
@@ -147,6 +171,15 @@ def assemble(bundle: "ContextBundle") -> "ContextBundle":
         lines.append("\nKurumsal İş Kuralları:")
         for r in bundle.rules_section:
             lines.append(f"- {r}")
+
+    if bundle.conversation_history:
+        from sqldene import konusma_baglami
+
+        hist_lines = konusma_baglami.format_context_block(bundle.conversation_history)
+        if hist_lines:
+            lines.append("\nÖnceki Konuşma Bağlamı:")
+            for hl in hist_lines:
+                lines.append(f"- {hl}")
 
     if bundle.examples_section:
         lines.append("\nÖrnek Soru-SQL Çiftleri:")

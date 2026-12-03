@@ -34,18 +34,27 @@ def catalog(live: dict[str, Any] | None = None) -> dict[str, Any]:
         enriched_live = {**live, "tables": raw_tables, "foreign_keys": effective_fks}
         prof = profiles.ensure_profile_from_catalog(schema_name, enriched_live)
         tables = json_copy_tables(raw_tables, prof)
-        return {
+        out = {
             "schema": schema_name,
             "tables": tables,
             "foreign_keys": effective_fks,
             "synonyms": prof.get("synonyms", []),
             "business_rules": live.get("business_rules") or prof.get("business_rules", []),
             "few_shots": prof.get("few_shots", []),
+            "kpis": live.get("kpis") if live.get("kpis") is not None else prof.get("kpis", []),
             "is_custom_schema": True,
             "is_live": live.get("is_live", True),
         }
+        if live.get("allowed_schemas"):
+            out["allowed_schemas"] = list(live["allowed_schemas"])
+        if live.get("cross_relations"):
+            out["cross_relations"] = list(live["cross_relations"])
+        if live.get("cross_warning"):
+            out["cross_warning"] = live["cross_warning"]
+        return out
 
     enriched = knowledge.enrich_catalog()
+    enriched["kpis"] = profiles.load_profile("lab").get("kpis", [])
     if not live:
         return enriched
 
@@ -72,9 +81,17 @@ def catalog(live: dict[str, Any] | None = None) -> dict[str, Any]:
     # Canlıdan gelen sütun örnek değerlerini (samples) koru
     for tname, tinfo in live.get("tables", {}).items():
         if tname in enriched["tables"]:
+            if tinfo.get("schema"):
+                enriched["tables"][tname]["schema"] = tinfo["schema"]
             for cname, cinfo in tinfo.get("columns", {}).items():
                 if cname in enriched["tables"][tname].get("columns", {}) and cinfo.get("samples"):
                     enriched["tables"][tname]["columns"][cname]["samples"] = cinfo["samples"][:3]
+    if live.get("allowed_schemas"):
+        enriched["allowed_schemas"] = list(live["allowed_schemas"])
+    if live.get("cross_relations"):
+        enriched["cross_relations"] = list(live["cross_relations"])
+    if live.get("cross_warning"):
+        enriched["cross_warning"] = live["cross_warning"]
     return enriched
 
 
@@ -91,11 +108,14 @@ def json_copy_tables(live_tables: dict[str, Any], prof: dict[str, Any]) -> dict[
                 "description": c_descs.get(tname, {}).get(cname, cinfo.get("description", "")),
                 "samples": list(cinfo.get("samples", []))[:3],
             }
-        out[tname] = {
+        entry = {
             "description": t_descs.get(tname, tinfo.get("description", "")),
             "primary_keys": list(tinfo.get("primary_keys", [])),
             "columns": cols,
         }
+        if tinfo.get("schema"):
+            entry["schema"] = tinfo["schema"]
+        out[tname] = entry
     return out
 
 
@@ -326,6 +346,7 @@ def retrieve(
     mode: str = "E1",
     memo_answer: str | None = None,
     value_matches: list[dict[str, Any]] | None = None,
+    conversation_history: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """7 adımlı dinamik RAG sürecini (RAG-01..RAG-04) çalıştırır ve Context Builder 2.0 üzerinden bağlam üretir."""
     from sqldene import baglam as context
@@ -406,6 +427,22 @@ def retrieve(
     ]
     selected_rules = engine.rank(expanded_q, rule_docs, top_k=top_k_rules, namespace=schema_name) if rule_docs else []
 
+    # 5b. Onaylı Semantik KPI'ları Hybrid Retrieval ile seç ve ilgili tabloları garantiye al
+    approved_kpis = [k for k in cat.get("kpis", []) if k.get("approved")]
+    kpi_docs = [
+        {
+            **k,
+            "search_text": f"{k.get('name', '')} {' '.join(k.get('synonyms', []))} {k.get('description', '')} {' '.join(k.get('tables', []))}",
+        }
+        for k in approved_kpis
+    ]
+    selected_kpis = engine.rank(expanded_q, kpi_docs, top_k=3, namespace=schema_name) if kpi_docs else []
+    selected_kpis = [k for k in selected_kpis if k.get("bm25", 0) > 0 or k.get("vector", 0) >= 0.68][:3]
+    for kpi in selected_kpis:
+        for kt in kpi.get("tables", []):
+            if kt in known_tables and kt not in final_tables:
+                final_tables.append(kt)
+
     # 6. RAG-04: En fazla 3 ilgili SQL örneğini seç (özel şemada profil + otomatik few-shot'lar)
     source_shots = (
         cat.get("few_shots") or profiles.synthesize_few_shots(schema_name, cat)
@@ -435,6 +472,8 @@ def retrieve(
         schema_links=links,
         temporal_hints=temporal_hints,
         value_matches=v_matches,
+        semantic_kpis=selected_kpis,
+        conversation_history=conversation_history,
         mode=mode,
         memo_answer=memo_answer,
     )

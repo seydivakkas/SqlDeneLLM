@@ -331,14 +331,125 @@ def live_catalog(dsn: str | None = None, schema: str = "lab") -> dict[str, Any]:
         return base_cat
 
 
-def inspect_question(question: str) -> dict[str, Any]:
-    """Sorgu üretiminden önce güvenlik (REJECTED) ve belirsizlik (NEEDS_CLARIFICATION) kapılarını uygular."""
+def build_cross_schema_catalog(
+    primary_schema: str,
+    extra_schemas: list[str],
+    dsn: str | None = None,
+) -> dict[str, Any]:
+    """Yalnızca onaylanmış veri setleri arası ilişkiler üzerinden birleştirilmiş katalog oluşturur."""
+    from sqldene import veri_setleri
+
+    base_cat = live_catalog(dsn=dsn, schema=primary_schema)
+    for tname, tinfo in base_cat.get("tables", {}).items():
+        tinfo.setdefault("schema", primary_schema)
+
+    if not extra_schemas:
+        base_cat["allowed_schemas"] = [primary_schema]
+        base_cat["cross_relations"] = []
+        return base_cat
+
+    all_rels = veri_setleri.list_cross_dataset_relations()
+    extra_set = set(extra_schemas)
+    approved_rels = [
+        r for r in all_rels
+        if (r.get("from_schema") == primary_schema and r.get("to_schema") in extra_set)
+        or (r.get("to_schema") == primary_schema and r.get("from_schema") in extra_set)
+    ]
+    if not approved_rels:
+        base_cat["allowed_schemas"] = [primary_schema]
+        base_cat["cross_relations"] = []
+        base_cat["cross_warning"] = "Seçilen veri setleriyle onaylanmış ilişki bulunamadı; önce '08 · PostgreSQL Veri Merkezi' üzerinden ilişki tanımlayın."
+        return base_cat
+
+    # Yalnızca onaylı ilişkilerde adı geçen şema ve tablolara izin ver
+    allowed_extra_tables: dict[str, set[str]] = {}
+    for r in approved_rels:
+        for sc_key, tb_key in (("from_schema", "from_table"), ("to_schema", "to_table")):
+            sc = r.get(sc_key, "")
+            tb = r.get(tb_key, "")
+            if sc != primary_schema and sc in extra_set and tb:
+                allowed_extra_tables.setdefault(sc, set()).add(tb)
+
+    merged_tables = dict(base_cat.get("tables", {}))
+    merged_fks = list(base_cat.get("foreign_keys", []))
+    allowed_schemas = [primary_schema]
+
+    for sc, needed_tables in allowed_extra_tables.items():
+        ext_cat = live_catalog(dsn=dsn, schema=sc)
+        ext_tables = ext_cat.get("tables", {})
+        added_any = False
+        for tb in needed_tables:
+            if tb in ext_tables:
+                t_copy = dict(ext_tables[tb])
+                t_copy["schema"] = sc
+                merged_tables[f"{sc}.{tb}"] = t_copy
+                added_any = True
+        if added_any and sc not in allowed_schemas:
+            allowed_schemas.append(sc)
+
+    for r in approved_rels:
+        fs, ft, fc = r["from_schema"], r["from_table"], r["from_column"]
+        ts, tt, tc = r["to_schema"], r["to_table"], r["to_column"]
+        ft_key = ft if fs == primary_schema else f"{fs}.{ft}"
+        tt_key = tt if ts == primary_schema else f"{ts}.{tt}"
+        if ft_key in merged_tables and tt_key in merged_tables:
+            merged_fks.append({
+                "from_table": ft_key,
+                "from_column": fc,
+                "to_table": tt_key,
+                "to_column": tc,
+                "from_schema": fs,
+                "to_schema": ts,
+                "cross_schema": True,
+            })
+
+    base_cat["tables"] = merged_tables
+    base_cat["foreign_keys"] = merged_fks
+    base_cat["allowed_schemas"] = allowed_schemas
+    base_cat["cross_relations"] = approved_rels
+    return base_cat
+
+
+def _dynamic_clarification_options(catalog_data: dict[str, Any] | None) -> list[str]:
+    cat = catalog_data or {}
+    opts: list[str] = []
+    for kpi in cat.get("kpis", []):
+        if kpi.get("approved"):
+            opts.append(f"{kpi['name']} değerine göre")
+    num_types = ("INT", "NUMERIC", "DECIMAL", "DOUBLE", "REAL", "FLOAT")
+    for tname, tinfo in cat.get("tables", {}).items():
+        for cname, cinfo in (tinfo.get("columns") or {}).items():
+            low = cname.lower()
+            if low == "id" or low.endswith(("_id", "_no", "_kod")):
+                continue
+            dtype = str(cinfo.get("type", "")).upper()
+            if any(nt in dtype for nt in num_types):
+                opts.append(f"{cname} toplamına göre")
+                opts.append(f"{cname} ortalamasına göre")
+            if len(opts) >= 4:
+                break
+        if len(opts) >= 4:
+            break
+    opts.append("kayıt sayısına göre")
+    return list(dict.fromkeys(opts))[:4]
+
+
+def inspect_question(
+    question: str,
+    catalog_data: dict[str, Any] | None = None,
+    use_llm_fallback: bool = False,
+    model: str | None = None,
+    ollama_url: str | None = None,
+    has_followup_context: bool = False,
+) -> dict[str, Any]:
+    """Hibrit belirsizlik ve güvenlik kapısı: önce hızlı kural kapısı, gerekirse aktif LLM netleştirmesi."""
     q_norm = knowledge.normalized(question)
     if not q_norm:
         return {
             "status": "NEEDS_CLARIFICATION",
             "route": "STOP_L2",
             "reason": "Lütfen geçerli bir Türkçe soru girin.",
+            "clarification_options": [],
         }
 
     security_patterns = [
@@ -368,9 +479,80 @@ def inspect_question(question: str) -> dict[str, Any]:
             "status": "NEEDS_CLARIFICATION",
             "route": "STOP_L2",
             "reason": ambiguous_exact[q_norm],
+            "clarification_options": _dynamic_clarification_options(catalog_data) if catalog_data else ["ciroya göre", "sipariş sayısına göre"],
         }
 
-    return {"status": "OK", "route": "PROCEED", "reason": ""}
+    # Dinamik kural kapısı (tüm veri setleri için)
+    cat = catalog_data or {}
+    metric_terms: set[str] = {
+        "sayisi", "sayisini", "adedi", "adedini", "kac", "ciro", "cirosu", "maas", "maasi",
+        "tutar", "tutari", "fiyat", "fiyati", "maliyet", "kar", "kari", "adet", "miktar",
+        "gpa", "puan", "puani", "not", "notu", "ucret", "ucreti", "butce", "butcesi", "gun",
+    }
+    for kpi in cat.get("kpis", []):
+        if kpi.get("approved"):
+            metric_terms.add(knowledge.normalized(kpi.get("name", "")))
+            for s in kpi.get("synonyms", []):
+                metric_terms.add(knowledge.normalized(s))
+    for tinfo in cat.get("tables", {}).values():
+        for cname in (tinfo.get("columns") or {}).keys():
+            metric_terms.add(knowledge.normalized(cname.replace("_", " ")))
+
+    has_metric = any(term and term in q_norm for term in metric_terms)
+    vague_patterns = (
+        r"\b(en iyi|en kotu|en basarili|en yuksek|en dusuk|performans|performansi|karsilastir)\b",
+        r"^(ortalama|toplam)\s+(ne kadar|nedir)\b",
+    )
+    if not has_followup_context and not has_metric and any(re.search(vp, q_norm) for vp in vague_patterns):
+        opts = _dynamic_clarification_options(cat)
+        opt_txt = ", ".join(opts[:3])
+        return {
+            "status": "NEEDS_CLARIFICATION",
+            "route": "STOP_L2",
+            "reason": f"Ölçüt belirsiz görünüyor. Hangi ölçüte göre sıralama veya hesaplama yapılmasını istersiniz? ({opt_txt})",
+            "clarification_options": opts,
+        }
+
+    # Hibrit LLM belirsizlik kontrolü (yalnızca çok kısa / ölçütsüz serbest ifadelerde)
+    if use_llm_fallback and not has_followup_context and not has_metric and len(q_norm.split()) <= 5:
+        schema_tables = ", ".join(list(cat.get("tables", {}).keys())[:6]) or "tablo"
+        llm_prompt = (
+            "Sen bir Text-to-SQL belirsizlik denetçisisin. Kullanıcı sorusu SQL üretmek için yeterli ölçüte sahip mi yoksa belirsiz mi?\n"
+            f"Mevcut tablolar: {schema_tables}\n"
+            f"Soru: {question.strip()}\n"
+            'Sadece geçerli tek satır JSON döndür: {"ambiguous": false} veya {"ambiguous": true, "reason": "kısa Türkçe netleştirme sorusu", "options": ["seçenek 1", "seçenek 2"]}'
+        )
+        try:
+            url = (ollama_url or DEFAULT_OLLAMA_URL).rstrip("/") + "/api/generate"
+            payload = {
+                "model": model or DEFAULT_MODEL,
+                "prompt": llm_prompt,
+                "stream": False,
+                "think": False,
+                "options": {"temperature": 0, "num_predict": 160},
+            }
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                raw_txt = json.loads(resp.read().decode("utf-8")).get("response", "")
+                m = re.search(r"\{.*\}", raw_txt, flags=re.DOTALL)
+                if m:
+                    parsed = json.loads(m.group(0))
+                    if parsed.get("ambiguous") is True and parsed.get("reason"):
+                        return {
+                            "status": "NEEDS_CLARIFICATION",
+                            "route": "STOP_L2_LLM",
+                            "reason": str(parsed["reason"]).strip(),
+                            "clarification_options": [str(o) for o in parsed.get("options", [])[:4]] or _dynamic_clarification_options(cat),
+                        }
+        except Exception:
+            pass
+
+    return {"status": "OK", "route": "PROCEED", "reason": "", "clarification_options": []}
 
 
 def _extract_sql(text: str) -> str:
@@ -441,10 +623,17 @@ def validate(sql: str, catalog_data: dict[str, Any] | None = None) -> dict[str, 
 
     cat = catalog_data or knowledge.enrich_catalog()
     schema_name = cat.get("schema", "lab").lower()
-    allowed_tables: dict[str, set[str]] = {
-        tname.lower(): {c.lower() for c in tinfo.get("columns", {}).keys()}
-        for tname, tinfo in cat.get("tables", {}).items()
-    }
+    allowed_schemas = {str(s).lower() for s in (cat.get("allowed_schemas") or [schema_name])}
+    allowed_tables: dict[str, set[str]] = {}
+    allowed_tables_fq: dict[tuple[str, str], set[str]] = {}
+    for tname, tinfo in cat.get("tables", {}).items():
+        cols_set = {c.lower() for c in tinfo.get("columns", {}).keys()}
+        t_sc = str(tinfo.get("schema") or schema_name).lower()
+        bare_t = tname.lower().split(".", 1)[-1]
+        allowed_tables_fq[(t_sc, bare_t)] = cols_set
+        if t_sc == schema_name or "." not in tname:
+            allowed_tables[bare_t] = cols_set
+        allowed_tables[f"{t_sc}.{bare_t}"] = cols_set
 
     try:
         statements = sqlglot.parse(sql, read="postgres")
@@ -495,14 +684,16 @@ def validate(sql: str, catalog_data: dict[str, Any] | None = None) -> dict[str, 
             alias = (tbl.alias or t_name).lower()
             alias_map[alias] = t_name
             continue
-        if t_schema and t_schema != schema_name:
+        if t_schema and t_schema not in allowed_schemas:
             return {"valid": False, "error": f"İzin verilmeyen şema: {t_schema}", "tables": []}
-        if t_name not in allowed_tables:
-            return {"valid": False, "error": f"Bilinmeyen tablo: {t_name}", "tables": []}
+        eff_schema = t_schema or schema_name
+        if (eff_schema, t_name) not in allowed_tables_fq and t_name not in allowed_tables:
+            return {"valid": False, "error": f"Bilinmeyen veya yetkisiz tablo: {eff_schema}.{t_name}", "tables": []}
 
-        used_tables.append(t_name)
+        fq_key = f"{eff_schema}.{t_name}" if eff_schema != schema_name else t_name
+        used_tables.append(fq_key)
         alias = (tbl.alias or t_name).lower()
-        alias_map[alias] = t_name
+        alias_map[alias] = fq_key if fq_key in allowed_tables else t_name
 
     # Nitelikli sütunları denetle (tablo.sütun veya alias.sütun)
     for col in stmt.find_all(exp.Column):
@@ -615,6 +806,106 @@ def explain_sql_tr(sql: str) -> list[str]:
     return bullets
 
 
+def summarize_sql_preview(
+    sql: str,
+    catalog_data: dict[str, Any] | None = None,
+    ctx: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Ek LLM çağrısı yapmadan SQLGlot AST üzerinden önizleme ve insan onayı kartı özeti çıkarır."""
+    cat = catalog_data or {}
+    default_schema = cat.get("schema", "lab")
+    out: dict[str, Any] = {
+        "purpose_tr": "Sorgu ayrıştırılamadı.",
+        "datasets": [],
+        "tables": [],
+        "columns": [],
+        "joins": [],
+        "filters": [],
+        "date_ranges": [],
+        "kpis": [k.get("name", "") for k in (ctx or {}).get("semantic_kpis", []) if k.get("name")],
+        "group_by": [],
+        "order_by": [],
+        "limit": None,
+    }
+    if not sql or not sql.strip():
+        return out
+    try:
+        stmt = sqlglot.parse_one(sql, read="postgres")
+    except Exception as exc:
+        out["purpose_tr"] = f"SQL sözdizimi hatası: {exc}"
+        return out
+    if not isinstance(stmt, exp.Select):
+        out["purpose_tr"] = f"Bu ifade bir SELECT sorgusu değildir ({type(stmt).__name__})."
+        return out
+
+    ctes = {cte.alias_or_name.lower() for cte in stmt.find_all(exp.CTE)}
+    datasets_used: list[str] = []
+    tables_used: list[str] = []
+    for tbl in stmt.find_all(exp.Table):
+        if tbl.name.lower() in ctes and not tbl.db:
+            continue
+        sc = tbl.db or default_schema
+        fq = f"{sc}.{tbl.name}"
+        if sc not in datasets_used:
+            datasets_used.append(sc)
+        if fq not in tables_used:
+            tables_used.append(fq)
+
+    cols_used = []
+    for e in stmt.expressions:
+        cols_used.append(e.sql(dialect="postgres"))
+
+    joins_used = []
+    for j in stmt.find_all(exp.Join):
+        tgt = j.this.sql(dialect="postgres") if j.this else ""
+        on_expr = j.args.get("on")
+        joins_used.append(f"{tgt} ON {on_expr.sql(dialect='postgres')}" if on_expr else tgt)
+
+    filters_used: list[str] = []
+    date_ranges: list[str] = []
+    where_clause = stmt.args.get("where")
+    if where_clause is not None:
+        w_txt = where_clause.this.sql(dialect="postgres")
+        filters_used.append(w_txt)
+        for dm in re.findall(r"\d{4}-\d{2}-\d{2}", w_txt):
+            if dm not in date_ranges:
+                date_ranges.append(dm)
+    for th in (ctx or {}).get("temporal_hints", []):
+        rng = f"{th.get('expression')}: {th.get('start')} .. {th.get('end')}"
+        if rng not in date_ranges:
+            date_ranges.append(rng)
+
+    group_by = [e.sql(dialect="postgres") for e in stmt.args["group"].expressions] if stmt.args.get("group") else []
+    order_by = [e.sql(dialect="postgres") for e in stmt.args["order"].expressions] if stmt.args.get("order") else []
+    limit_val = stmt.args["limit"].expression.sql(dialect="postgres") if stmt.args.get("limit") else None
+
+    tbl_str = ", ".join(tables_used) or default_schema
+    purpose_parts = [f"`{tbl_str}` tablosundan"]
+    if joins_used:
+        purpose_parts.append(f"{len(joins_used)} tablo birleştirmesiyle")
+    if filters_used:
+        purpose_parts.append("belirtilen filtreler uygulanarak")
+    if group_by:
+        purpose_parts.append(f"{', '.join(group_by)} kırılımında")
+    purpose_parts.append(f"{', '.join(cols_used[:3])}{'...' if len(cols_used) > 3 else ''} sonuçlarını getirir")
+    if limit_val:
+        purpose_parts.append(f"(en fazla {limit_val} satır)")
+
+    out.update({
+        "purpose_tr": " ".join(purpose_parts) + ".",
+        "datasets": datasets_used or [default_schema],
+        "tables": tables_used,
+        "columns": cols_used,
+        "joins": joins_used,
+        "filters": filters_used,
+        "date_ranges": date_ranges,
+        "group_by": group_by,
+        "order_by": order_by,
+        "limit": limit_val,
+    })
+    return out
+
+
 def _build_create_table_ddl(catalog_data: dict[str, Any], tables: list[str] | None = None) -> str:
     """Self-healing geri beslemesi için ilgili tabloların CREATE TABLE şema metnini üretir."""
     all_tables = catalog_data.get("tables", {})
@@ -639,6 +930,7 @@ def generate(
     model: str | None = None,
     router_override: str = "auto",
     value_matches: list[dict[str, Any]] | None = None,
+    conversation_history: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """RAG bağlamını, Hibrit Mod Yönlendiricisini ve gerekiyorsa MeMo yanıtını hazırlayıp SQL üretir."""
     cat = catalog_data or live_catalog()
@@ -655,6 +947,7 @@ def generate(
         mode=mode,
         memo_answer=resolved_memo,
         value_matches=value_matches,
+        conversation_history=conversation_history,
     )
     route_decision = router.route_query(
         question,
@@ -692,14 +985,23 @@ def generate_checked(
     model: str | None = None,
     router_override: str = "auto",
     value_matches: list[dict[str, Any]] | None = None,
+    conversation_history: list[dict[str, Any]] | None = None,
+    use_llm_ambiguity: bool = False,
 ) -> dict[str, Any]:
     """Sorgu güvenlik/belirsizlik kapısını, SQL üretimini, SQLGlot ve iş kuralı denetimini yönetir."""
-    gate = inspect_question(question)
+    cat = catalog_data or live_catalog()
+    chosen_model = model or DEFAULT_MODEL
+    gate = inspect_question(
+        question,
+        catalog_data=cat,
+        use_llm_fallback=use_llm_ambiguity,
+        model=chosen_model,
+        ollama_url=ollama_url,
+        has_followup_context=bool(conversation_history),
+    )
     if gate["status"] != "OK":
         return gate
 
-    cat = catalog_data or live_catalog()
-    chosen_model = model or DEFAULT_MODEL
     schema_name = cat.get("schema", "lab")
     custom_rules = cat.get("business_rules", []) if schema_name != "lab" else None
 
@@ -714,6 +1016,7 @@ def generate_checked(
             model=chosen_model,
             router_override=router_override,
             value_matches=value_matches,
+            conversation_history=conversation_history,
         )
     except ModelUnavailableError as exc:
         return {

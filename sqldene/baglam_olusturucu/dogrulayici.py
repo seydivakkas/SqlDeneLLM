@@ -28,6 +28,16 @@ def detect_conflicts(bundle: "ContextBundle") -> "ContextBundle":
                 "detail": "MeMo yanıtı iptal edilen siparişler konusunda katalog kuralıyla çelişebilir.",
             })
 
+    if bundle.mode == "E2" and bundle.memo_answer and bundle.semantic_kpis:
+        memo_norm = knowledge.normalized(bundle.memo_answer)
+        for kpi in bundle.semantic_kpis:
+            mf = knowledge.normalized(kpi.get("mandatory_filters", ""))
+            if mf and mf not in memo_norm:
+                conflicts.append({
+                    "type": "kpi_priority",
+                    "detail": f"Onaylı KPI '{kpi.get('name')}' zorunlu filtresi MeMo bilgisinden önceliklidir.",
+                })
+
     bundle.conflicts = conflicts
     return bundle
 

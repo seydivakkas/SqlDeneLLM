@@ -19,6 +19,8 @@ def build_context(
     schema_links: list[dict[str, str]] | None = None,
     temporal_hints: list[dict[str, Any]] | None = None,
     value_matches: list[dict[str, Any]] | None = None,
+    semantic_kpis: list[dict[str, Any]] | None = None,
+    conversation_history: list[dict[str, Any]] | None = None,
     mode: str = "E1",
     memo_answer: str | None = None,
 ) -> dict[str, Any]:
@@ -35,6 +37,8 @@ def build_context(
         schema_links=schema_links,
         temporal_hints=temporal_hints,
         value_matches=value_matches,
+        semantic_kpis=semantic_kpis,
+        conversation_history=conversation_history,
         mode=mode,
         memo_answer=memo_answer,
     )
@@ -54,6 +58,8 @@ def build_context(
         "schema_links": bundle.schema_links,
         "temporal_hints": bundle.temporal_hints,
         "value_matches": bundle.value_matches,
+        "semantic_kpis": bundle.semantic_kpis,
+        "conversation_history": bundle.conversation_history,
         "conflicts": bundle.conflicts,
         "token_report": bundle.token_report,
         "system_prompt": bundle.system_prompt,

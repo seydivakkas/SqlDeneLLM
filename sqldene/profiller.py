@@ -24,7 +24,10 @@ def load_profile(schema_name: str) -> dict[str, Any]:
     path = _profile_path(schema_name)
     if path.exists():
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data.setdefault("kpis", [])
+                return data
         except Exception:
             pass
     return {
@@ -34,6 +37,7 @@ def load_profile(schema_name: str) -> dict[str, Any]:
         "synonyms": [],
         "business_rules": [],
         "few_shots": [],
+        "kpis": [],
     }
 
 
@@ -475,3 +479,135 @@ def refresh_auto_few_shots(schema_name: str, catalog_data: dict[str, Any]) -> di
         "user_count": len(user_shots),
         "total": len(prof["few_shots"]),
     }
+
+
+def validate_kpi_formula(formula: str, catalog_data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """KPI SQL hesaplama ifadesini SQLGlot ile sözdizimi ve güvenlik açısından doğrular."""
+    expr = (formula or "").strip()
+    if not expr:
+        return {"valid": False, "error": "SQL hesaplama ifadesi boş olamaz."}
+    if ";" in expr:
+        return {"valid": False, "error": "KPI ifadesinde noktalı virgül (;) kullanılamaz."}
+    forbidden = ("drop ", "delete ", "update ", "insert ", "alter ", "attach ", "copy ", "truncate ")
+    low = expr.lower()
+    if any(tok in low for tok in forbidden):
+        return {"valid": False, "error": "KPI ifadesinde yazma veya DDL komutu kullanılamaz."}
+    try:
+        parsed = sqlglot.parse_one(f"SELECT {expr} AS kpi_deger", read="postgres")
+        if parsed is None:
+            return {"valid": False, "error": "Geçerli bir SQL ifadesi ayrıştırılamadı."}
+    except Exception as exc:
+        return {"valid": False, "error": f"SQL sözdizimi hatası: {exc}"}
+    return {"valid": True, "error": ""}
+
+
+def add_profile_kpi(
+    schema_name: str,
+    name: str,
+    synonyms: list[str] | str,
+    description: str,
+    formula: str,
+    tables: list[str],
+    columns: list[str],
+    mandatory_filters: str = "",
+    unit: str = "",
+    approved: bool = True,
+    catalog_data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Özel şema profiline doğrulanmış bir semantik KPI tanımı ekler."""
+    val = validate_kpi_formula(formula, catalog_data)
+    if not val["valid"]:
+        return {"saved": False, "reason": val["error"]}
+    clean_name = " ".join((name or "").split()).strip()
+    if not clean_name:
+        return {"saved": False, "reason": "KPI adı boş olamaz."}
+
+    prof = load_profile(schema_name)
+    kpis: list[dict[str, Any]] = prof.setdefault("kpis", [])
+    existing_ids = {k.get("id") for k in kpis}
+    n = len(kpis) + 1
+    while f"KPI{n:02d}" in existing_ids:
+        n += 1
+    syn_list = (
+        [s.strip() for s in synonyms.split(",") if s.strip()]
+        if isinstance(synonyms, str)
+        else [str(s).strip() for s in (synonyms or []) if str(s).strip()]
+    )
+    entry = {
+        "id": f"KPI{n:02d}",
+        "name": clean_name,
+        "synonyms": syn_list,
+        "description": (description or "").strip(),
+        "formula": formula.strip(),
+        "tables": list(dict.fromkeys(tables or [])),
+        "columns": list(dict.fromkeys(columns or [])),
+        "mandatory_filters": (mandatory_filters or "").strip(),
+        "unit": (unit or "").strip(),
+        "approved": bool(approved),
+    }
+    kpis.append(entry)
+    save_profile(schema_name, prof)
+    return {"saved": True, "record": entry, "total": len(kpis)}
+
+
+def update_profile_kpi(
+    schema_name: str,
+    kpi_id: str,
+    name: str,
+    synonyms: list[str] | str,
+    description: str,
+    formula: str,
+    tables: list[str],
+    columns: list[str],
+    mandatory_filters: str = "",
+    unit: str = "",
+    approved: bool = True,
+) -> dict[str, Any]:
+    """Mevcut bir semantik KPI tanımını doğrulayarak günceller."""
+    val = validate_kpi_formula(formula)
+    if not val["valid"]:
+        return {"updated": False, "reason": val["error"]}
+    prof = load_profile(schema_name)
+    kpis: list[dict[str, Any]] = prof.get("kpis", [])
+    syn_list = (
+        [s.strip() for s in synonyms.split(",") if s.strip()]
+        if isinstance(synonyms, str)
+        else [str(s).strip() for s in (synonyms or []) if str(s).strip()]
+    )
+    for k in kpis:
+        if k.get("id") == kpi_id:
+            k["name"] = " ".join((name or kpi_id).split()).strip()
+            k["synonyms"] = syn_list
+            k["description"] = (description or "").strip()
+            k["formula"] = formula.strip()
+            k["tables"] = list(dict.fromkeys(tables or []))
+            k["columns"] = list(dict.fromkeys(columns or []))
+            k["mandatory_filters"] = (mandatory_filters or "").strip()
+            k["unit"] = (unit or "").strip()
+            k["approved"] = bool(approved)
+            save_profile(schema_name, prof)
+            return {"updated": True, "record": k}
+    return {"updated": False, "reason": f"KPI bulunamadı: {kpi_id}"}
+
+
+def set_kpi_approval(schema_name: str, kpi_id: str, approved: bool) -> dict[str, Any]:
+    """Semantik KPI onay durumunu değiştirir."""
+    prof = load_profile(schema_name)
+    for k in prof.get("kpis", []):
+        if k.get("id") == kpi_id:
+            k["approved"] = bool(approved)
+            save_profile(schema_name, prof)
+            return {"updated": True, "approved": bool(approved)}
+    return {"updated": False}
+
+
+def delete_profile_kpi(schema_name: str, kpi_id: str) -> dict[str, Any]:
+    """Özel şema profilinden bir KPI tanımını siler."""
+    prof = load_profile(schema_name)
+    kpis: list[dict[str, Any]] = prof.get("kpis", [])
+    kept = [k for k in kpis if k.get("id") != kpi_id]
+    deleted = len(kept) != len(kpis)
+    if deleted:
+        prof["kpis"] = kept
+        save_profile(schema_name, prof)
+    return {"deleted": deleted, "remaining": len(kept)}

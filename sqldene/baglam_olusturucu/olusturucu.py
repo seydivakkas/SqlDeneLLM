@@ -38,6 +38,8 @@ class ContextBundle:
     schema_links: list[dict[str, str]] = field(default_factory=list)
     temporal_hints: list[dict[str, Any]] = field(default_factory=list)
     value_matches: list[dict[str, Any]] = field(default_factory=list)
+    semantic_kpis: list[dict[str, Any]] = field(default_factory=list)
+    conversation_history: list[dict[str, Any]] = field(default_factory=list)
     memo_answer: str | None = None
 
     # Üretilen bölümler
@@ -75,6 +77,8 @@ def build(
     schema_links: list[dict[str, str]] | None = None,
     temporal_hints: list[dict[str, Any]] | None = None,
     value_matches: list[dict[str, Any]] | None = None,
+    semantic_kpis: list[dict[str, Any]] | None = None,
+    conversation_history: list[dict[str, Any]] | None = None,
     mode: str = "E1",
     memo_answer: str | None = None,
     config: ContextConfig | None = None,
@@ -96,6 +100,8 @@ def build(
         schema_links=list(schema_links or []),
         temporal_hints=list(temporal_hints or []),
         value_matches=list(value_matches or []),
+        semantic_kpis=list(semantic_kpis or []),
+        conversation_history=list(conversation_history or []),
         memo_answer=memo_answer,
     )
     trace.record(bundle, "CB01", "builder", {"tables": len(bundle.selected_tables), "values": len(bundle.value_matches), "mode": mode})
