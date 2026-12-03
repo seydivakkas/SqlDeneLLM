@@ -1606,8 +1606,12 @@ def search_cell_values(
     catalog_data: dict[str, Any],
     dsn: str | None = None,
     max_hits: int = 6,
+    max_total_seconds: float = 3.0,
 ) -> list[dict[str, Any]]:
     """Aktif şemanın izinli metin sütunlarında salt okunur ve yetki kontrollü hücre değeri araması yapar."""
+    import time
+
+    t0 = time.perf_counter()
     schema_name = str(catalog_data.get("schema", "lab") or "lab").strip()
     tables = catalog_data.get("tables") or {}
     if not tables or not question.strip():
@@ -1643,7 +1647,7 @@ def search_cell_values(
                 cur.execute("SET LOCAL statement_timeout = '2000ms';")
                 for tname, cname in candidates[:12]:
                     for tok in tokens:
-                        if len(hits) >= max_hits:
+                        if len(hits) >= max_hits or (time.perf_counter() - t0) >= max_total_seconds:
                             return hits
                         stmt = psql.SQL(
                             "SELECT DISTINCT {col} FROM {sc}.{tbl} "

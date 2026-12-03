@@ -513,6 +513,67 @@ def delete_profile_rule(schema_name: str, rule_id: str) -> dict[str, Any]:
     return {"deleted": deleted, "remaining": len(kept)}
 
 
+FEW_SHOT_ASAMALARI: tuple[str, ...] = (
+    "ONERILDI",
+    "GUVENLIK_DOGRULANDI",
+    "CALISTIRMA_DOGRULANDI",
+    "ANLAMSAL_INCELEME",
+    "ONAYLANDI",
+    "AKTIF",
+)
+
+
+def propose_profile_few_shot(
+    schema_name: str,
+    question: str,
+    sql: str,
+    tables: list[str] | None = None,
+    tags: list[str] | None = None,
+) -> dict[str, Any]:
+    """Kullanıcı geri bildiriminden gelen örneği doğrudan aktif etmeden `ONERILDI` aşamasında kaydeder."""
+    prof = load_profile(schema_name)
+    shots: list[dict[str, Any]] = prof.setdefault("few_shots", [])
+    q_norm = knowledge.normalized(question)
+    for item in shots:
+        if knowledge.normalized(item.get("question", "")) == q_norm:
+            return {"saved": False, "reason": f"Bu soru `{schema_name}` profilinde zaten kayıtlı ({item.get('id')})."}
+
+    existing_ids = {s.get("id") for s in shots}
+    n = len(shots) + 1
+    while f"PFS{n:02d}" in existing_ids:
+        n += 1
+    rec = {
+        "id": f"PFS{n:02d}",
+        "question": " ".join(question.split()).strip(),
+        "sql": sql.strip(),
+        "tables": list(tables or []),
+        "tags": list(tags or [schema_name, "onerildi"]),
+        "auto_generated": False,
+        "lifecycle_status": "ONERILDI",
+    }
+    shots.append(rec)
+    save_profile(schema_name, prof)
+    return {"saved": True, "record": rec, "lifecycle_status": "ONERILDI", "total": len(shots)}
+
+
+def advance_few_shot_status(
+    schema_name: str,
+    shot_id: str,
+    yeni_asama: str,
+) -> dict[str, Any]:
+    """Önerilen few-shot örneğini izinli yaşam döngüsü aşamasına geçirir."""
+    target_stage = str(yeni_asama or "").strip().upper()
+    if target_stage not in FEW_SHOT_ASAMALARI:
+        return {"updated": False, "reason": f"Geçersiz yaşam döngüsü aşaması: {yeni_asama}"}
+    prof = load_profile(schema_name)
+    for item in prof.get("few_shots", []):
+        if item.get("id") == shot_id:
+            item["lifecycle_status"] = target_stage
+            save_profile(schema_name, prof)
+            return {"updated": True, "record": item, "lifecycle_status": target_stage}
+    return {"updated": False, "reason": f"Örnek bulunamadı: {shot_id}"}
+
+
 def add_profile_few_shot(
     schema_name: str,
     question: str,

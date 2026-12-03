@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 from collections import Counter
@@ -13,6 +15,27 @@ from sqldene import iliski_grafi as fk_graph, bilgi_tabani as knowledge, profill
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_E5_DIR = ROOT_DIR / "models" / "multilingual-e5-small"
 _SHARED_HYBRID: "Hybrid | None" = None
+
+
+MAX_CACHE_SIZE = 4096
+
+
+def sema_kimligi_uret(
+    catalog_data: dict[str, Any] | None,
+    connection_id: str = "local",
+    profile_version: str = "v1",
+) -> str:
+    """Bağlantı + şema adı + tablo/sütun parmak izi + profil sürümünden izole kimlik üretir."""
+    cat = catalog_data or {}
+    schema_name = str(cat.get("schema") or "lab")
+    tables = cat.get("tables") or {}
+    fp_src = json.dumps(
+        {t: sorted((ti.get("columns") or {}).keys()) for t, ti in sorted(tables.items())},
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    fp = hashlib.sha256(fp_src.encode("utf-8")).hexdigest()[:8]
+    return f"{connection_id}:{schema_name}:{fp}:{profile_version}"
 
 
 def get_hybrid(force_demo: bool = False) -> "Hybrid":
@@ -232,6 +255,9 @@ class Hybrid:
             vec = self._model.encode(prefix + text, normalize_embeddings=True).tolist()
         else:
             vec = grams(text)
+        if len(self._cache) >= MAX_CACHE_SIZE:
+            oldest_key = next(iter(self._cache))
+            del self._cache[oldest_key]
         self._cache[key] = vec
         return vec
 
@@ -301,7 +327,8 @@ class Hybrid:
         """Belirli bir şema/ad alanı için önbellekteki vektörleri temizler."""
         ns = namespace or "default"
         prefix = f"{ns}:"
-        keys = [k for k in self._cache if k.startswith(prefix)]
+        token = f":{ns}:"
+        keys = [k for k in self._cache if k.startswith(prefix) or token in k]
         for k in keys:
             del self._cache[k]
         return len(keys)
@@ -454,17 +481,27 @@ def retrieve(
     ]
     selected_kpis = engine.rank(expanded_q, kpi_docs, top_k=3, namespace=schema_name) if kpi_docs else []
     selected_kpis = [k for k in selected_kpis if k.get("bm25", 0) > 0 or k.get("vector", 0) >= 0.68][:3]
+    kpi_added = False
     for kpi in selected_kpis:
         for kt in kpi.get("tables", []):
             if kt in known_tables and kt not in final_tables:
                 final_tables.append(kt)
+                kpi_added = True
+    if kpi_added:
+        join_plan = graph_expand(final_tables, cat.get("foreign_keys", []))
+        final_tables = list(dict.fromkeys(final_tables + join_plan.get("tables", [])))
 
-    # 6. RAG-04: En fazla 3 ilgili SQL örneğini seç (özel şemada profil + otomatik few-shot'lar)
-    source_shots = (
+    # 6. RAG-04: Yalnızca AKTIF (veya yaşam döngüsü alanı olmayan yerleşik) örnekleri seç
+    _INACTIVE_STAGES = {"ONERILDI", "GUVENLIK_DOGRULANDI", "CALISTIRMA_DOGRULANDI", "ANLAMSAL_INCELEME", "ONAYLANDI"}
+    raw_shots = (
         cat.get("few_shots") or profiles.synthesize_few_shots(schema_name, cat)
         if is_custom
         else knowledge.few_shots()
     )
+    source_shots = [
+        fs for fs in raw_shots
+        if str(fs.get("lifecycle_status") or "AKTIF").upper() not in _INACTIVE_STAGES
+    ]
     shot_docs = [
         {
             **fs,
@@ -473,7 +510,8 @@ def retrieve(
         for fs in source_shots
         if knowledge.normalized(fs.get("question", "")) != q_norm
     ]
-    selected_shots = engine.rank(expanded_q, shot_docs, top_k=top_k_shots, namespace=schema_name) if shot_docs else []
+    ns_id = sema_kimligi_uret(cat)
+    selected_shots = engine.rank(expanded_q, shot_docs, top_k=top_k_shots, namespace=ns_id) if shot_docs else []
 
     # 7. Bilgileri context.py (Context Builder 2.0) aracılığıyla bağlam haline getir
     ctx = context.build_context(
@@ -494,4 +532,10 @@ def retrieve(
         memo_answer=memo_answer,
     )
     ctx["rag_backend"] = engine.backend
+    ctx["gercek_e5_mi"] = engine.backend == "e5_local"
+    ctx["e5_uyari"] = (
+        "" if engine.backend == "e5_local"
+        else "Yerel E5 modeli yüklü değil; trigram demo sıralaması kullanılıyor."
+    )
+    ctx["sema_kimligi"] = ns_id
     return ctx

@@ -43,10 +43,14 @@ def record_feedback(
 
     promoted = None
     if is_correct and promote_to_few_shot:
-        if schema_name == "lab":
-            promoted = knowledge.append_few_shot(question, sql, tables=tables, tags=["feedback_verified", mode.lower()])
-        else:
-            promoted = profiles.add_profile_few_shot(schema_name, question, sql, tables=tables)
+        # Git'te izlenen benchmark/few_shot.jsonl havuzunu bozmadan izole profilde ONERILDI olarak sakla
+        promoted = profiles.propose_profile_few_shot(
+            schema_name or "lab",
+            question,
+            sql,
+            tables=tables,
+            tags=["feedback_verified", mode.lower()],
+        )
 
     return {"recorded": True, "entry": entry, "promoted": promoted}
 
