@@ -44,6 +44,7 @@ def fit_budget(bundle: "ContextBundle", cfg: "ContextConfig") -> "ContextBundle"
                 "question": bundle.question,
             },
             ensure_ascii=False,
+            default=str,
         )
         return estimate_tokens(payload) + 120
 
