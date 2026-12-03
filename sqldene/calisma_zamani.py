@@ -410,30 +410,6 @@ def build_cross_schema_catalog(
     return base_cat
 
 
-def _dynamic_clarification_options(catalog_data: dict[str, Any] | None) -> list[str]:
-    cat = catalog_data or {}
-    opts: list[str] = []
-    for kpi in cat.get("kpis", []):
-        if kpi.get("approved"):
-            opts.append(f"{kpi['name']} değerine göre")
-    num_types = ("INT", "NUMERIC", "DECIMAL", "DOUBLE", "REAL", "FLOAT")
-    for tname, tinfo in cat.get("tables", {}).items():
-        for cname, cinfo in (tinfo.get("columns") or {}).items():
-            low = cname.lower()
-            if low == "id" or low.endswith(("_id", "_no", "_kod")):
-                continue
-            dtype = str(cinfo.get("type", "")).upper()
-            if any(nt in dtype for nt in num_types):
-                opts.append(f"{cname} toplamına göre")
-                opts.append(f"{cname} ortalamasına göre")
-            if len(opts) >= 4:
-                break
-        if len(opts) >= 4:
-            break
-    opts.append("kayıt sayısına göre")
-    return list(dict.fromkeys(opts))[:4]
-
-
 def inspect_question(
     question: str,
     catalog_data: dict[str, Any] | None = None,
@@ -441,15 +417,21 @@ def inspect_question(
     model: str | None = None,
     ollama_url: str | None = None,
     has_followup_context: bool = False,
+    konusma_turlari: list[dict[str, Any]] | None = None,
+    hucre_eslesmeleri: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Hibrit belirsizlik ve güvenlik kapısı: önce hızlı kural kapısı, gerekirse aktif LLM netleştirmesi."""
+    """Güvenlik kapısını uygular ve belirsizlik denetimini sqldene.soru_anlama.belirsizlik_denetimi'ne devreder."""
+    from sqldene.soru_anlama import belirsizlik_denetimi
+
     q_norm = knowledge.normalized(question)
     if not q_norm:
         return {
             "status": "NEEDS_CLARIFICATION",
             "route": "STOP_L2",
+            "kategori": "genel",
             "reason": "Lütfen geçerli bir Türkçe soru girin.",
             "clarification_options": [],
+            "kaynak": "kural_kapisi",
         }
 
     security_patterns = [
@@ -464,95 +446,19 @@ def inspect_question(
                 "reason": msg,
             }
 
-    ambiguous_exact = {
-        "en iyi musteri kim": "En iyi ölçütü belirsiz: ciro mu, brüt kâr mı, sipariş adedi mi?",
-        "satislari goster": "Dönem, detay kayıt mı yoksa özet toplam mı istendiği belirsiz.",
-        "bana son donem performansini goster": "Son dönemin tarih aralığı ve performans ölçütü belirsiz.",
-        "istanbul ile karsilastir": "Karşılaştırılacak diğer şehir ve ölçüt belirtilmemiş.",
-        "ortalama ne kadar": "Hangi ölçütün (ciro, sipariş değeri, adet) ortalaması istendiği belirsiz.",
-        "en cok satan hangisi": "Ürün mü müşteri mi, adet mi ciro mu olduğu belirsiz.",
-        "gecen mali donem cirosu": "Kurum için mali yıl başlangıç tarihi tanımlı değil.",
-        "karlilik oranini goster": "Brüt kâr marjı mı yoksa başka bir kârlılık ölçütü mü olduğu belirsiz.",
-    }
-    if q_norm in ambiguous_exact:
-        return {
-            "status": "NEEDS_CLARIFICATION",
-            "route": "STOP_L2",
-            "reason": ambiguous_exact[q_norm],
-            "clarification_options": _dynamic_clarification_options(catalog_data) if catalog_data else ["ciroya göre", "sipariş sayısına göre"],
-        }
+    turlar = list(konusma_turlari or [])
+    if has_followup_context and not turlar:
+        turlar = [{"original_question": question}]
 
-    # Dinamik kural kapısı (tüm veri setleri için)
-    cat = catalog_data or {}
-    metric_terms: set[str] = {
-        "sayisi", "sayisini", "adedi", "adedini", "kac", "ciro", "cirosu", "maas", "maasi",
-        "tutar", "tutari", "fiyat", "fiyati", "maliyet", "kar", "kari", "adet", "miktar",
-        "gpa", "puan", "puani", "not", "notu", "ucret", "ucreti", "butce", "butcesi", "gun",
-    }
-    for kpi in cat.get("kpis", []):
-        if kpi.get("approved"):
-            metric_terms.add(knowledge.normalized(kpi.get("name", "")))
-            for s in kpi.get("synonyms", []):
-                metric_terms.add(knowledge.normalized(s))
-    for tinfo in cat.get("tables", {}).values():
-        for cname in (tinfo.get("columns") or {}).keys():
-            metric_terms.add(knowledge.normalized(cname.replace("_", " ")))
-
-    has_metric = any(term and term in q_norm for term in metric_terms)
-    vague_patterns = (
-        r"\b(en iyi|en kotu|en basarili|en yuksek|en dusuk|performans|performansi|karsilastir)\b",
-        r"^(ortalama|toplam)\s+(ne kadar|nedir)\b",
+    return belirsizlik_denetimi.denetle(
+        soru=question,
+        katalog=catalog_data,
+        konusma_turlari=turlar,
+        hucre_eslesmeleri=hucre_eslesmeleri,
+        model=model or DEFAULT_MODEL,
+        ollama_url=ollama_url or DEFAULT_OLLAMA_URL,
+        llm_kullan=use_llm_fallback,
     )
-    if not has_followup_context and not has_metric and any(re.search(vp, q_norm) for vp in vague_patterns):
-        opts = _dynamic_clarification_options(cat)
-        opt_txt = ", ".join(opts[:3])
-        return {
-            "status": "NEEDS_CLARIFICATION",
-            "route": "STOP_L2",
-            "reason": f"Ölçüt belirsiz görünüyor. Hangi ölçüte göre sıralama veya hesaplama yapılmasını istersiniz? ({opt_txt})",
-            "clarification_options": opts,
-        }
-
-    # Hibrit LLM belirsizlik kontrolü (yalnızca çok kısa / ölçütsüz serbest ifadelerde)
-    if use_llm_fallback and not has_followup_context and not has_metric and len(q_norm.split()) <= 5:
-        schema_tables = ", ".join(list(cat.get("tables", {}).keys())[:6]) or "tablo"
-        llm_prompt = (
-            "Sen bir Text-to-SQL belirsizlik denetçisisin. Kullanıcı sorusu SQL üretmek için yeterli ölçüte sahip mi yoksa belirsiz mi?\n"
-            f"Mevcut tablolar: {schema_tables}\n"
-            f"Soru: {question.strip()}\n"
-            'Sadece geçerli tek satır JSON döndür: {"ambiguous": false} veya {"ambiguous": true, "reason": "kısa Türkçe netleştirme sorusu", "options": ["seçenek 1", "seçenek 2"]}'
-        )
-        try:
-            url = (ollama_url or DEFAULT_OLLAMA_URL).rstrip("/") + "/api/generate"
-            payload = {
-                "model": model or DEFAULT_MODEL,
-                "prompt": llm_prompt,
-                "stream": False,
-                "think": False,
-                "options": {"temperature": 0, "num_predict": 160},
-            }
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                raw_txt = json.loads(resp.read().decode("utf-8")).get("response", "")
-                m = re.search(r"\{.*\}", raw_txt, flags=re.DOTALL)
-                if m:
-                    parsed = json.loads(m.group(0))
-                    if parsed.get("ambiguous") is True and parsed.get("reason"):
-                        return {
-                            "status": "NEEDS_CLARIFICATION",
-                            "route": "STOP_L2_LLM",
-                            "reason": str(parsed["reason"]).strip(),
-                            "clarification_options": [str(o) for o in parsed.get("options", [])[:4]] or _dynamic_clarification_options(cat),
-                        }
-        except Exception:
-            pass
-
-    return {"status": "OK", "route": "PROCEED", "reason": "", "clarification_options": []}
 
 
 def _extract_sql(text: str) -> str:
@@ -998,6 +904,8 @@ def generate_checked(
         model=chosen_model,
         ollama_url=ollama_url,
         has_followup_context=bool(conversation_history),
+        konusma_turlari=conversation_history,
+        hucre_eslesmeleri=value_matches,
     )
     if gate["status"] != "OK":
         return gate

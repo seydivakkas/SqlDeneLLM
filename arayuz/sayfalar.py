@@ -26,6 +26,7 @@ from sqldene import (
     sorgu_gecmisi as query_hist,
     zaman_cozumleyici as temporal,
 )
+from sqldene.soru_anlama import soru_tamamlama
 from sqldene.veri_yukleme import temizleyici as cleaner, kesif as discovery, bilgi_fabrikasi as knowledge_factory, yukleyici as loader, esleyici as mapper, profilleyici as profiler
 from arayuz import kanit as evidence, tema as theme
 
@@ -109,6 +110,7 @@ def init_state() -> None:
         "require_approval": True,
         "last_scope_key": "",
         "confirm_clear_history": False,
+        "pending_clarification": None,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -1404,6 +1406,7 @@ def query_lab() -> None:
         st.session_state.last_scope_key = scope_key
         st.session_state.conversation_turns = []
         st.session_state.last_resolved_question = ""
+        st.session_state.pending_clarification = None
         if not st.session_state.get("auto_preview_trigger"):
             st.session_state.question = preset_qs[0]
             st.session_state.pending_sql = None
@@ -1525,16 +1528,26 @@ def query_lab() -> None:
         eff_question = f_res["resolved_question"]
         st.session_state.last_resolved_question = eff_question if f_res["is_followup"] else ""
 
+        val_matches = runtime.search_cell_values(eff_question, active_cat, dsn=dsn) if services["postgres"] else []
         gate = runtime.inspect_question(
             eff_question,
             catalog_data=active_cat,
             use_llm_fallback=False,
             has_followup_context=f_res["is_followup"],
+            konusma_turlari=active_turns,
+            hucre_eslesmeleri=val_matches,
         )
         st.session_state.pending_gate = gate
         if gate["status"] != "OK":
             st.session_state.pending_sql = None
             st.session_state.pending_ctx = None
+            st.session_state.pending_clarification = {
+                "original_question": q,
+                "kategori": gate.get("kategori", "genel"),
+                "reason": gate.get("reason", ""),
+                "options": gate.get("clarification_options", []),
+                "kaynak": gate.get("kaynak", "kural_kapisi"),
+            } if gate["status"] == "NEEDS_CLARIFICATION" else None
             dur_ms = int((time.perf_counter() - t_start) * 1000)
             query_hist.append_record(
                 question=q, dataset=active_schema, schema=active_schema, model=active_model,
@@ -1542,8 +1555,8 @@ def query_lab() -> None:
                 approval_status="engellendi", error_category=gate.get("route", ""),
             )
         else:
+            st.session_state.pending_clarification = None
             if services["ollama"]:
-                val_matches = runtime.search_cell_values(eff_question, active_cat, dsn=dsn) if services["postgres"] else []
                 with st.spinner(f"`{active_model}` `{active_schema}` şeması için SQL üretiyor..."):
                     gen = runtime.generate_checked(
                         eff_question,
@@ -1615,12 +1628,34 @@ def query_lab() -> None:
             st.caption(f"🧭 {r_info['reason']}")
         if gate_info.get("reason"):
             st.info(gate_info["reason"])
-        if gate_info.get("status") == "NEEDS_CLARIFICATION" and gate_info.get("clarification_options"):
-            st.caption("Aşağıdaki netleştirme seçeneklerinden birini seçerek devam edebilirsiniz:")
-            opt_cols = st.columns(len(gate_info["clarification_options"]))
-            for idx_o, opt_txt in enumerate(gate_info["clarification_options"]):
-                if opt_cols[idx_o].button(opt_txt, key=f"clarify_opt_{idx_o}", width="stretch"):
-                    st.session_state.question = f"{q.rstrip('?.! ')} ({opt_txt})"
+        if gate_info.get("status") == "NEEDS_CLARIFICATION":
+            with st.container(border=True):
+                kat_lbl = gate_info.get("kategori", "genel") or "genel"
+                kaynak_lbl = "Hibrit Model Denetimi" if "llm" in str(gate_info.get("kaynak", "")) else "Kural Kapısı"
+                st.subheader(f"❓ Netleştirme Gerekli · `{kat_lbl}` ({kaynak_lbl})")
+                st.write(gate_info.get("reason", "Lütfen sorunuzu biraz daha netleştirin."))
+                opts = gate_info.get("clarification_options") or []
+                if opts:
+                    st.caption("Aktif veri setinden seçebileceğiniz gerçek seçenekler:")
+                    opt_cols = st.columns(len(opts))
+                    for idx_o, opt_txt in enumerate(opts):
+                        if opt_cols[idx_o].button(opt_txt, key=f"clarify_opt_{idx_o}", width="stretch"):
+                            base_q = (st.session_state.get("pending_clarification") or {}).get("original_question") or q
+                            st.session_state.question = soru_tamamlama.tamamla(base_q, opt_txt, kategori=kat_lbl)
+                            st.session_state.pending_clarification = None
+                            st.session_state.auto_preview_trigger = True
+                            st.rerun()
+
+                cf1, cf2 = st.columns([4, 1])
+                free_ans = cf1.text_input(
+                    "Veya serbest metinle netleştirme cevabı yazın",
+                    placeholder="Örn: Ortalama maaşa göre ve sadece aktif çalışanlar için",
+                    key="clarify_free_text",
+                )
+                if cf2.button("✅ Cevabı Uygula", key="clarify_free_btn", width="stretch") and free_ans.strip():
+                    base_q = (st.session_state.get("pending_clarification") or {}).get("original_question") or q
+                    st.session_state.question = soru_tamamlama.tamamla(base_q, free_ans.strip(), kategori=kat_lbl)
+                    st.session_state.pending_clarification = None
                     st.session_state.auto_preview_trigger = True
                     st.rerun()
 

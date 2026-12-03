@@ -1,0 +1,254 @@
+"""Kural Kapısı (F14): Aktif veri setinin gerçek şema, KPI, FK, kural ve değerleriyle hızlı belirsizlik denetimi."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from sqldene import bilgi_tabani as knowledge, iliski_grafi as fk_graph
+
+_SAYISAL_TIPLER = ("INT", "NUMERIC", "DECIMAL", "DOUBLE", "REAL", "FLOAT")
+_TARIH_TIPLER = ("DATE", "TIMESTAMP", "TIME")
+
+
+def _katalog_ozeti_cikar(katalog: dict[str, Any]) -> dict[str, Any]:
+    tablolar = katalog.get("tables") or {}
+    sayisal_sutunlar: list[tuple[str, str]] = []
+    tarih_sutunlari: list[tuple[str, str]] = []
+    metin_sutunlar: list[tuple[str, str]] = []
+    ornek_degerler: list[tuple[str, str, str]] = []
+    tum_sutunlar: set[str] = set()
+
+    for t_adi, t_bilgi in tablolar.items():
+        for s_adi, s_bilgi in (t_bilgi.get("columns") or {}).items():
+            low = s_adi.lower()
+            tum_sutunlar.add(knowledge.normalized(s_adi.replace("_", " ")))
+            tip = str(s_bilgi.get("type", "TEXT")).upper()
+            if any(nt in tip for nt in _SAYISAL_TIPLER):
+                if low != "id" and not low.endswith(("_id", "_no", "_kod", "_kodu", "_key")):
+                    sayisal_sutunlar.append((t_adi, s_adi))
+            elif any(tt in tip for tt in _TARIH_TIPLER):
+                tarih_sutunlari.append((t_adi, s_adi))
+            else:
+                metin_sutunlar.append((t_adi, s_adi))
+                for orn in (s_bilgi.get("samples") or [])[:3]:
+                    if isinstance(orn, str) and 2 <= len(orn.strip()) <= 40:
+                        ornek_degerler.append((t_adi, s_adi, orn.strip()))
+
+    onayli_kpilar = [k for k in (katalog.get("kpis") or []) if k.get("approved")]
+    return {
+        "tablolar": tablolar,
+        "sayisal_sutunlar": sayisal_sutunlar,
+        "tarih_sutunlari": tarih_sutunlari,
+        "metin_sutunlar": metin_sutunlar,
+        "ornek_degerler": ornek_degerler,
+        "tum_sutunlar": tum_sutunlar,
+        "onayli_kpilar": onayli_kpilar,
+        "kurallar": katalog.get("business_rules") or [],
+        "fkler": katalog.get("foreign_keys") or [],
+    }
+
+
+def gercek_secenekler(katalog: dict[str, Any], kategori: str) -> list[str]:
+    """Kullanıcıya yalnızca aktif veri setinde gerçekten karşılanabilecek seçenekler üretir."""
+    ozet = _katalog_ozeti_cikar(katalog)
+    secenekler: list[str] = []
+
+    if kategori == "zaman":
+        if ozet["tarih_sutunlari"]:
+            secenekler.extend(["son 1 ay için", "son 3 ay için", "bu yıl için", "tüm tarihler için"])
+        return secenekler[:4]
+
+    if kategori in {"varlik", "tablo"}:
+        for t_adi in list(ozet["tablolar"].keys())[:4]:
+            secenekler.append(f"{t_adi} tablosuna göre")
+        return secenekler[:4]
+
+    if kategori == "karsilastirma":
+        degerler = [f"{d} ile" for _, _, d in ozet["ornek_degerler"][:3]]
+        secenekler.extend(degerler)
+        if not secenekler:
+            for t_adi, s_adi in ozet["metin_sutunlar"][:2]:
+                secenekler.append(f"{t_adi}.{s_adi} gruplarına göre")
+        return list(dict.fromkeys(secenekler))[:4]
+
+    if kategori == "sutun":
+        for t_adi, s_adi in (ozet["sayisal_sutunlar"] + ozet["tarih_sutunlari"])[:4]:
+            secenekler.append(f"{t_adi}.{s_adi} sütununa göre")
+        return secenekler[:4]
+
+    # metrik / genel
+    for kpi in ozet["onayli_kpilar"]:
+        secenekler.append(f"{kpi['name']} değerine göre")
+    for _, s_adi in ozet["sayisal_sutunlar"][:3]:
+        secenekler.append(f"{s_adi} toplamına göre")
+        secenekler.append(f"{s_adi} ortalamasına göre")
+    secenekler.append("kayıt sayısına göre")
+    return list(dict.fromkeys(secenekler))[:4]
+
+
+def _eslesen_varliklar(soru_norm: str, ozet: dict[str, Any], hucre_eslesmeleri: list[dict[str, Any]] | None) -> tuple[list[str], int]:
+    eslesen_tablolar: list[str] = []
+    for t_adi, t_bilgi in ozet["tablolar"].items():
+        t_norm = knowledge.normalized(t_adi.replace("_", " "))
+        if t_norm and (t_norm in soru_norm or knowledge.stem_tr(t_adi) in soru_norm.split()):
+            eslesen_tablolar.append(t_adi)
+            continue
+        for s_adi in (t_bilgi.get("columns") or {}).keys():
+            s_norm = knowledge.normalized(s_adi.replace("_", " "))
+            if len(s_norm) >= 3 and s_norm in soru_norm:
+                eslesen_tablolar.append(t_adi)
+                break
+
+    for hm in hucre_eslesmeleri or []:
+        t = hm.get("table")
+        if t and t in ozet["tablolar"] and t not in eslesen_tablolar:
+            eslesen_tablolar.append(t)
+
+    deger_sayisi = len(hucre_eslesmeleri or [])
+    for _, _, d in ozet["ornek_degerler"]:
+        d_norm = knowledge.normalized(d)
+        if len(d_norm) >= 3 and d_norm in soru_norm:
+            deger_sayisi += 1
+
+    return list(dict.fromkeys(eslesen_tablolar)), deger_sayisi
+
+
+def incele(
+    soru: str,
+    katalog: dict[str, Any] | None = None,
+    konusma_turlari: list[dict[str, Any]] | None = None,
+    hucre_eslesmeleri: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Soru belirsizliğini 9 kategoride inceler: CLEAR, AMBIGUOUS veya SUSPECT döndürür."""
+    soru_norm = knowledge.normalized(soru)
+    if not soru_norm:
+        return {
+            "karar": "AMBIGUOUS",
+            "kategori": "genel",
+            "neden": "Lütfen geçerli bir Türkçe soru girin.",
+            "secenekler": [],
+        }
+
+    kat = katalog or {"schema": "lab", "tables": {}, "foreign_keys": [], "kpis": [], "business_rules": []}
+    ozet = _katalog_ozeti_cikar(kat)
+    turlar = list(konusma_turlari or [])
+    kelimeler = soru_norm.split()
+
+    # 1. Konuşma bağlamı belirsizliği (önceki tur yokken zamir/takip ifadesi)
+    zamir_takip = ("bunlardan", "bunlarin", "onlarin", "onlari", "bunun", "onun", "peki")
+    if not turlar and any(z in kelimeler for z in zamir_takip):
+        return {
+            "karar": "AMBIGUOUS",
+            "kategori": "konusma_baglami",
+            "neden": "Sorunuz önceki bir konuşmaya atıf yapıyor ancak aktif konuşma bağlamında önceki tur bulunmuyor.",
+            "secenekler": gercek_secenekler(kat, "varlik"),
+        }
+
+    # 2. Bilinen kısa belirsiz kalıplar (geriye dönük tam uyum + dinamik seçenekler)
+    bilinen_belirsiz = {
+        "en iyi musteri kim": ("metrik", "En iyi ölçütü belirsiz: ciro mu, brüt kâr mı, sipariş adedi mi?"),
+        "satislari goster": ("varlik", "Dönem, detay kayıt mı yoksa özet toplam mı istendiği belirsiz."),
+        "bana son donem performansini goster": ("zaman", "Son dönemin tarih aralığı ve performans ölçütü belirsiz."),
+        "istanbul ile karsilastir": ("karsilastirma", "Karşılaştırılacak diğer şehir ve ölçüt belirtilmemiş."),
+        "ortalama ne kadar": ("metrik", "Hangi ölçütün ortalamasının istendiği belirsiz."),
+        "en cok satan hangisi": ("varlik", "Hangi varlık ve ölçüt (adet / tutar) üzerinden sıralama yapılacağı belirsiz."),
+        "gecen mali donem cirosu": ("zaman", "Kurum için mali yıl başlangıç tarihi tanımlı değil."),
+        "karlilik oranini goster": ("metrik", "Kârlılık oranı için kullanılacak hesaplama ölçütü belirsiz."),
+    }
+    if soru_norm in bilinen_belirsiz:
+        kat_adi, neden = bilinen_belirsiz[soru_norm]
+        return {
+            "karar": "AMBIGUOUS",
+            "kategori": kat_adi,
+            "neden": neden,
+            "secenekler": gercek_secenekler(kat, kat_adi),
+        }
+
+    eslesen_tablolar, deger_sayisi = _eslesen_varliklar(soru_norm, ozet, hucre_eslesmeleri)
+
+    # 3. Karşılaştırma belirsizliği (tek varlık/değerle "karşılaştır")
+    if any(k in soru_norm for k in ("karsilastir", "kiyasla", "farki nedir")) and deger_sayisi < 2 and len(eslesen_tablolar) < 2:
+        return {
+            "karar": "AMBIGUOUS",
+            "kategori": "karsilastirma",
+            "neden": "Karşılaştırma için en az iki grup, dönem veya değer belirtilmelidir.",
+            "secenekler": gercek_secenekler(kat, "karsilastirma"),
+        }
+
+    # 4. Zaman belirsizliği (belirsiz dönem + tarih sütunu var + somut tarih yok)
+    somut_zaman = bool(
+        re.search(r"\b20\d{2}\b", soru_norm)
+        or any(z in soru_norm for z in ("gecen ay", "bu ay", "bu yil", "gecen yil", "son 3 ay", "son 6 ay", "son 7 gun", "bugun", "dun"))
+    )
+    belirsiz_zaman = any(z in soru_norm for z in ("son donem", "mali donem", "son zamanlarda", "gecen donem"))
+    if ozet["tarih_sutunlari"] and belirsiz_zaman and not somut_zaman:
+        return {
+            "karar": "AMBIGUOUS",
+            "kategori": "zaman",
+            "neden": "Belirtilen dönemin tarih aralığı net değil. Hangi zaman aralığını inceleyelim?",
+            "secenekler": gercek_secenekler(kat, "zaman"),
+        }
+
+    # 5. Metrik / sıralama belirsizliği (sayısal sütun, KPI veya sayım ifadesi yoksa)
+    metrik_terimleri = set(ozet["tum_sutunlar"]) | {
+        "sayisi", "sayisini", "adedi", "adedini", "kac", "toplam", "ortalama",
+        "ciro", "cirosu", "maas", "maasi", "tutar", "tutari", "fiyat", "maliyet",
+        "kar", "kari", "adet", "miktar", "puan", "not", "ucret", "butce", "gun",
+    }
+    for kpi in ozet["onayli_kpilar"]:
+        metrik_terimleri.add(knowledge.normalized(kpi.get("name", "")))
+        for es in kpi.get("synonyms", []):
+            metrik_terimleri.add(knowledge.normalized(es))
+    metrik_var = any(m and m in soru_norm for m in metrik_terimleri)
+
+    belirsiz_metrik_kaliplari = (
+        r"\b(en iyi|en kotu|en basarili|en yuksek|en dusuk|performans|performansi|karlilik)\b",
+        r"^(ortalama|toplam)\s+(ne kadar|nedir)\b",
+    )
+    if not turlar and not metrik_var and any(re.search(p, soru_norm) for p in belirsiz_metrik_kaliplari):
+        return {
+            "karar": "AMBIGUOUS",
+            "kategori": "metrik",
+            "neden": "Sıralama veya hesaplama için hangi ölçütün kullanılacağı belirtilmemiş.",
+            "secenekler": gercek_secenekler(kat, "metrik"),
+        }
+
+    # 6. Tablo ilişkisi (JOIN belirsizliği)
+    if len(eslesen_tablolar) >= 2 and ozet["fkler"]:
+        plan = fk_graph.connection_plan(eslesen_tablolar, ozet["fkler"])
+        if plan.get("ambiguities"):
+            amb = plan["ambiguities"][0]
+            yollar = [" → ".join(p) for p in amb.get("paths", [])[:3]]
+            return {
+                "karar": "AMBIGUOUS",
+                "kategori": "tablo_iliskisi",
+                "neden": f"`{amb.get('target')}` tablosuna bağlanmak için birden fazla eşit uzunlukta ilişki yolu var.",
+                "secenekler": yollar or gercek_secenekler(kat, "varlik"),
+            }
+
+    # 7. Şüpheli durumlar (yalnızca bu durumlarda Aktif LLM çağrılabilir)
+    # 7a. Çok kısa soruda aktif veri setinden hiç tablo/sütun/KPI/değer eşleşmemesi
+    if not turlar and len(ozet["tablolar"]) >= 2 and len(kelimeler) <= 4 and not eslesen_tablolar and not metrik_var and deger_sayisi == 0:
+        return {
+            "karar": "SUSPECT",
+            "kategori": "tablo",
+            "neden": "Sorunuz kısa ve aktif veri setindeki belirli bir tablo veya sütunla doğrudan eşleşmedi.",
+            "secenekler": gercek_secenekler(kat, "varlik"),
+        }
+
+    # 7b. Birden fazla sayısal sütunun aynı genel isimle çakışması (ör. birden fazla tabloda tutar/tarih)
+    if not turlar and len(ozet["sayisal_sutunlar"]) >= 3 and any(w in kelimeler for w in ("tutar", "deger", "miktar")) and len(eslesen_tablolar) == 0:
+        return {
+            "karar": "SUSPECT",
+            "kategori": "sutun",
+            "neden": "Veri setinde birden fazla sayısal sütun bulunuyor; hangi sütunu kastettiğiniz net değil.",
+            "secenekler": gercek_secenekler(kat, "sutun"),
+        }
+
+    return {
+        "karar": "CLEAR",
+        "kategori": "",
+        "neden": "",
+        "secenekler": [],
+    }
