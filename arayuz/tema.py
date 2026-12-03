@@ -141,8 +141,15 @@ def fk_graph_svg(
         fk_cols_by_table: dict[str, set[str]] = {}
         fk_count_by_table: dict[str, int] = {}
         for fk in fks_list:
-            ft, fc = fk.get("from_table", ""), fk.get("from_column", "")
-            fk_cols_by_table.setdefault(ft, set()).add(fc)
+            ft = fk.get("from_table", "")
+            raw_from = fk.get("from_columns")
+            f_cols = (
+                [str(c).strip() for c in raw_from if str(c).strip()]
+                if isinstance(raw_from, (list, tuple))
+                else [c.strip() for c in str(fk.get("from_column") or "").split(",") if c.strip()]
+            )
+            for fc_item in f_cols:
+                fk_cols_by_table.setdefault(ft, set()).add(fc_item)
             fk_count_by_table[ft] = fk_count_by_table.get(ft, 0) + 1
 
         ordered_names = sorted(tables_dict.keys(), key=lambda t: (fk_count_by_table.get(t, 0), t))
@@ -200,6 +207,13 @@ def fk_graph_svg(
         for idx, fk in enumerate(fks_list):
             ft, fc = fk.get("from_table", ""), fk.get("from_column", "")
             tt, tc = fk.get("to_table", ""), fk.get("to_column", "")
+            raw_from = fk.get("from_columns")
+            f_cols = (
+                [str(c).strip() for c in raw_from if str(c).strip()]
+                if isinstance(raw_from, (list, tuple))
+                else [c.strip() for c in str(fc).split(",") if c.strip()]
+            )
+            is_composite = len(f_cols) > 1
             if ft not in pos or tt not in pos:
                 continue
             x1, y1, w1, h1 = pos[ft]
@@ -216,6 +230,7 @@ def fk_graph_svg(
                     sx, ex = x1 + w1 // 2, x2 + w2 // 2
                 mx = (sx + ex) / 2
                 d = f"M{sx} {cy1} C{mx} {cy1 + offset}, {mx} {cy2 - offset}, {ex} {cy2}"
+                lx, ly = mx, (cy1 + cy2) / 2
             else:
                 sx = x1 + w1 // 2 + offset
                 ex = x2 + w2 // 2 + offset
@@ -223,10 +238,24 @@ def fk_graph_svg(
                 ey = y2 + h2 if y1 > y2 else y2
                 my = (sy + ey) / 2
                 d = f"M{sx} {sy} C{sx} {my}, {ex} {my}, {ex} {ey}"
+                lx, ly = (sx + ex) / 2, my
             tip = html.escape(f"{ft}.{fc} → {tt}.{tc}")
+            stroke_col = "#7c3aed" if is_composite else "#557ba7"
+            marker_ref = "url(#arr-comp)" if is_composite else "url(#arr)"
             arrows.append(
-                f'<path d="{d}" fill="none" stroke="#557ba7" stroke-width="2" marker-end="url(#arr)"><title>{tip}</title></path>'
+                f'<path d="{d}" fill="none" stroke="{stroke_col}" stroke-width="2" marker-end="{marker_ref}"><title>{tip}</title></path>'
             )
+            if is_composite:
+                badge_txt = f"BİLEŞİK ({len(f_cols)})"
+                bw = 74
+                bh = 16
+                bx = lx - bw / 2
+                by = ly - bh / 2
+                arrows.append(
+                    f'<g><rect x="{bx:.1f}" y="{by:.1f}" width="{bw}" height="{bh}" rx="8" fill="#ede9fe" stroke="#7c3aed" stroke-width="1"/>'
+                    f'<text x="{lx:.1f}" y="{ly + 3.5:.1f}" text-anchor="middle" font-size="9" font-weight="700" fill="#5b21b6">{badge_txt}</text>'
+                    f'<title>{tip}</title></g>'
+                )
 
         cols_used = min(per_row, len(prepared))
         view_w = max(520, margin_x * 2 + cols_used * box_w + max(0, cols_used - 1) * gap_x)
@@ -251,7 +280,9 @@ def fk_graph_svg(
     return (
         f'<svg viewBox="0 0 {view_w} {view_h}" style="width:100%;height:auto;background:#f7f9fc;border:1px solid #dce4ed;border-radius:10px">'
         '<defs><marker id="arr" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">'
-        '<path d="M0 0L6 3L0 6" fill="none" stroke="#557ba7"/></marker></defs>'
+        '<path d="M0 0L6 3L0 6" fill="none" stroke="#557ba7"/></marker>'
+        '<marker id="arr-comp" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">'
+        '<path d="M0 0L6 3L0 6" fill="none" stroke="#7c3aed"/></marker></defs>'
         + "".join(arrows)
         + "".join(svg_boxes)
         + "</svg>"
