@@ -238,11 +238,34 @@ def live_catalog(dsn: str | None = None, schema: str = "lab") -> dict[str, Any]:
                     base_cat["is_live"] = False
                     return base_cat
 
+                cur.execute(
+                    """
+                    SELECT
+                        c.relname AS table_name,
+                        a.attname AS pk_col
+                    FROM pg_constraint con
+                    JOIN pg_class c ON c.oid = con.conrelid
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    JOIN unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) ON TRUE
+                    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
+                    WHERE n.nspname = %s AND con.contype = 'p'
+                    ORDER BY c.relname, k.ord;
+                    """,
+                    (target_schema,),
+                )
+                pk_by_table: dict[str, list[str]] = {}
+                for tname_pk, col_pk in cur.fetchall():
+                    pk_by_table.setdefault(tname_pk, []).append(col_pk)
+
                 live_tables: dict[str, Any] = {}
                 for tname, cname, dtype in rows:
                     tentry = live_tables.setdefault(
                         tname,
-                        {"description": f"{target_schema}.{tname} tablosu", "columns": {}},
+                        {
+                            "description": f"{target_schema}.{tname} tablosu",
+                            "primary_keys": pk_by_table.get(tname, []),
+                            "columns": {},
+                        },
                     )
                     samples: list[Any] = []
                     try:
@@ -298,6 +321,9 @@ def live_catalog(dsn: str | None = None, schema: str = "lab") -> dict[str, Any]:
                     "is_custom_schema": is_custom,
                     "is_live": True,
                 })
+                for tname, tinfo in merged.get("tables", {}).items():
+                    if tname in pk_by_table:
+                        tinfo["primary_keys"] = pk_by_table[tname]
                 merged["is_live"] = True
                 return merged
     except Exception:
@@ -768,10 +794,23 @@ def generate_checked(
     }
 
 
-def _to_sqlite_sql(pg_sql: str) -> str:
+def _to_sqlite_sql(pg_sql: str, schema_name: str = "lab") -> str:
     """Demo yedeği için PostgreSQL sorgusunu SQLite uyumlu hale getirir."""
-    s = re.sub(r"\blab\.", "", pg_sql, flags=re.IGNORECASE)
+    s = pg_sql
+    target_schemas = {sc.lower() for sc in ("lab", "public", schema_name) if sc}
+    try:
+        stmt = sqlglot.parse_one(pg_sql, read="postgres")
+        dbs_to_strip = {
+            tbl.db
+            for tbl in stmt.find_all(exp.Table)
+            if tbl.db and tbl.db.lower() in target_schemas
+        }
+    except Exception:
+        dbs_to_strip = {sc for sc in ("lab", schema_name) if sc}
+    for sc in dbs_to_strip:
+        s = re.sub(rf"\b{re.escape(sc)}\.", "", s, flags=re.IGNORECASE)
     s = re.sub(r"TO_CHAR\s*\(\s*([^,]+?)\s*,\s*'YYYY-MM'\s*\)", r"strftime('%Y-%m', \1)", s, flags=re.IGNORECASE)
+    s = re.sub(r"CAST\s*\(\s*'(\d{4}-\d{2}-\d{2})'\s+AS\s+DATE\s*\)", r"'\1'", s, flags=re.IGNORECASE)
     s = re.sub(r"DATE\s+'(\d{4}-\d{2}-\d{2})'", r"'\1'", s, flags=re.IGNORECASE)
     s = re.sub(r'COLLATE\s+"C"', "COLLATE BINARY", s, flags=re.IGNORECASE)
     return s

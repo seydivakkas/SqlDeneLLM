@@ -57,6 +57,7 @@ def init_state() -> None:
     """Oturum durumunu varsayılan değerlerle başlatır."""
     defaults: dict[str, Any] = {
         "page": "01 · Genel Bakış",
+        "active_dsn": "",
         "active_schema": "lab",
         "active_model": runtime.DEFAULT_MODEL,
         "selected": False,
@@ -88,6 +89,11 @@ def init_state() -> None:
     for k, v in defaults.items():
         if k not in st.session_state:
             st.session_state[k] = v
+
+
+def _active_dsn() -> str | None:
+    dsn = str(st.session_state.get("active_dsn", "") or "").strip()
+    return dsn or None
 
 
 def _progress_count() -> int:
@@ -132,15 +138,19 @@ def overview() -> None:
                 st.session_state.question = quick_q
                 _go("12 · Türkçe Sorgu Laboratuvarı")
 
+        active_cat = runtime.live_catalog(dsn=_active_dsn(), schema=active_schema)
         if quick_q.strip():
-            active_cat = runtime.live_catalog(schema=active_schema)
             preview_ctx = rag.retrieve(quick_q, live_schema=active_cat, mode="E1")
             _render_live_rag_telemetry(preview_ctx, "E1")
 
+    tbl_count = len(active_cat.get("tables", {}))
+    col_count = sum(len(t.get("columns", {})) for t in active_cat.get("tables", {}).values())
+    fk_count = len(active_cat.get("foreign_keys", []))
+
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Keşfedilen Dosya", len(st.session_state.files) if st.session_state.scanned else 0)
-    c2.metric("Hedef Tablo", 4 if st.session_state.imported else 0)
-    c3.metric("Sipariş Kalemi", len(runtime.DEMO_FIXTURE["order_items"]) if st.session_state.imported else 0)
+    c1.metric("Aktif Şema", active_schema)
+    c2.metric("Hedef Tablo", tbl_count)
+    c3.metric("Toplam Sütun", col_count)
     c4.metric("Sorgu Sonucu", 1 if st.session_state.last_result else 0)
 
     prog = _progress_count()
@@ -161,12 +171,12 @@ def overview() -> None:
 
     st.subheader("Sabit (FROZEN) Mimari Sözleşmesi")
     st.table(pd.DataFrame([
-        {"Bileşen": "Üretken Model (LLM)", "Karar": "Qwen3.5-4B (Yerel Ollama, API anahtarı yok)"},
-        {"Bileşen": "Veritabanı", "Karar": "PostgreSQL 16 (lab şeması: 4 tablo, 15 sütun, 3 FK)"},
+        {"Bileşen": "Üretken Model (LLM)", "Karar": f"{active_model} (Yerel Ollama, API anahtarı yok)"},
+        {"Bileşen": "Veritabanı", "Karar": f"PostgreSQL 16 ({active_schema} şeması: {tbl_count} tablo, {col_count} sütun, {fk_count} FK)"},
         {"Bileşen": "RAG-01", "Karar": "Schema Linking (Türkçe ek kırpma + kavram eşleme)"},
         {"Bileşen": "RAG-02", "Karar": "Hybrid Retrieval (BM25 + yerel E5 / Trigram + RRF)"},
         {"Bileşen": "RAG-03", "Karar": "Foreign Key Graph (BFS JOIN yolu)"},
-        {"Bileşen": "RAG-04", "Karar": "Few-Shot Retrieval (60 SQL örneği)"},
+        {"Bileşen": "RAG-04", "Karar": "Few-Shot Retrieval (60 SQL örneği + özel şema havuzu)"},
     ]))
 
 
@@ -185,9 +195,15 @@ def data_sources() -> None:
             try:
                 dfs: dict[str, pd.DataFrame] = {}
                 for uf in uploaded:
-                    tname, df = loader.parse_uploaded_file(uf.name, uf.getvalue())
-                    dfs[tname] = df
-                res = loader.load_dataframes_to_postgres(target_schema, dfs)
+                    parsed = loader.parse_uploaded_tables(uf.name, uf.getvalue())
+                    for tname, df in parsed.items():
+                        key_name = tname
+                        idx_dup = 2
+                        while key_name in dfs:
+                            key_name = f"{tname}_{idx_dup}"
+                            idx_dup += 1
+                        dfs[key_name] = df
+                res = loader.load_dataframes_to_postgres(target_schema, dfs, dsn=_active_dsn())
                 st.success(
                     f"`{res['schema']}` şeması PostgreSQL'de oluşturuldu! "
                     f"({len(res['tables'])} tablo, {len(res['foreign_keys'])} otomatik FK)"
@@ -209,7 +225,7 @@ def data_sources() -> None:
         if st.button("Örnek İK Veri Setini Üret, Yükle ve Sorgulamaya Geç →", type="primary", key="gen_load_hr"):
             try:
                 hr = loader.generate_sample_hr_dataset(runtime.rag.ROOT_DIR / "sample_datasets" / "ik_demo")
-                res = loader.load_dataframes_to_postgres("hr_demo", hr["tables"])
+                res = loader.load_dataframes_to_postgres("hr_demo", hr["tables"], dsn=_active_dsn())
                 st.success(
                     f"`hr_demo` şeması hazır! Dosyalar: `{hr['dir']}` · "
                     f"{len(res['tables'])} tablo, {len(res['foreign_keys'])} FK."
@@ -297,24 +313,102 @@ def data_cleaning() -> None:
 
 
 def schema_mapping() -> None:
-    _page_header("06", "Şema Eşleme", "Farklı kaynak sütun adlarını hedef lab şemasına eşleyin.")
-    if not st.session_state.cleaned:
-        st.warning("Önce temizleme planını onaylayın.")
-        return
-    st.dataframe(pd.DataFrame(mapper.suggested_mappings()), width="stretch", hide_index=True)
+    active_schema = st.session_state.get("active_schema", "lab")
+    dsn = _active_dsn()
+    active_cat = runtime.live_catalog(dsn=dsn, schema=active_schema)
+    _page_header(
+        "06",
+        "Şema Eşleme",
+        f"`{active_schema}` şeması veya yüklenen dosyalar için otomatik kaynak sütun → PostgreSQL tip eşlemesi.",
+    )
+    rows = mapper.dynamic_mappings(
+        files=st.session_state.get("files"),
+        target_schema=active_schema,
+        catalog_data=active_cat,
+    )
+    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
     if st.button("Eşlemeleri Onayla →", type="primary"):
         st.session_state.mapped = True
         _go("07 · Tablo İlişkileri")
 
 
 def table_relations() -> None:
-    _page_header("07", "Tablo İlişkileri", "Primary Key benzersizliğini ve 3 Foreign Key ilişkisini doğrulayın.")
-    if not st.session_state.mapped:
-        st.warning("Önce şema eşlemelerini onaylayın.")
-        return
-    st.markdown(theme.fk_graph_svg(), unsafe_allow_html=True)
-    integrity = mapper.validate_integrity(runtime.DEMO_FIXTURE)
-    st.json(integrity)
+    active_schema = st.session_state.get("active_schema", "lab")
+    dsn = _active_dsn()
+    active_cat = runtime.live_catalog(dsn=dsn, schema=active_schema)
+    _page_header(
+        "07",
+        "Tablo İlişkileri",
+        f"`{active_schema}` şeması için canlı Primary Key benzersizliği ve Foreign Key referans bütünlüğü doğrulaması.",
+    )
+    st.markdown(theme.fk_graph_svg(catalog_data=active_cat), unsafe_allow_html=True)
+
+    mem_fixture: dict[str, Any] | None = None
+    if st.session_state.get("files") and any("df" in f for f in st.session_state["files"]):
+        mem_fixture = {
+            str(f.get("table") or f.get("name")): f["df"]
+            for f in st.session_state["files"]
+            if "df" in f
+        }
+    elif not active_cat.get("is_live") and active_schema == "lab":
+        mem_fixture = runtime.DEMO_FIXTURE
+
+    integrity = mapper.validate_integrity(
+        fixture=mem_fixture,
+        schema=active_schema if active_cat.get("is_live") else None,
+        dsn=dsn,
+    )
+
+    if integrity.get("all_valid"):
+        st.success(f"`{integrity.get('schema', active_schema)}` şemasındaki tüm PK ve FK kısıtları doğrulandı ({integrity.get('source', 'canlı')}).")
+    elif integrity.get("tables"):
+        st.warning(f"`{integrity.get('schema', active_schema)}` şemasında bazı PK/FK kontrolleri uyarı verdi.")
+    else:
+        st.info(f"`{active_schema}` şemasında doğrulanacak tablo veya kısıt bulunamadı.")
+
+    pk_rows = integrity.get("primary_keys", [])
+    fk_rows = integrity.get("foreign_keys", [])
+    c1, c2 = st.columns(2)
+    with c1:
+        st.subheader(f"Primary Key Benzersizliği ({len(pk_rows)})")
+        if pk_rows:
+            st.dataframe(
+                pd.DataFrame([
+                    {
+                        "Tablo": p["table"],
+                        "PK Sütunu": ", ".join(p["columns"]),
+                        "Benzersiz / Toplam": p["ratio"],
+                        "Durum": "✅ Geçerli" if p["valid"] else "❌ Tekrar Var",
+                    }
+                    for p in pk_rows
+                ]),
+                width="stretch",
+                hide_index=True,
+            )
+        else:
+            st.caption("Bu şemada tanımlı Primary Key bulunamadı.")
+    with c2:
+        st.subheader(f"Foreign Key Bütünlüğü ({len(fk_rows)})")
+        if fk_rows:
+            st.dataframe(
+                pd.DataFrame([
+                    {
+                        "Kaynak": f"{f['from_table']}.{f['from_column']}",
+                        "Hedef": f"{f['to_table']}.{f['to_column']}",
+                        "Eşleşen / Toplam": f["ratio"],
+                        "Durum": "✅ Geçerli" if f["valid"] else "❌ Yetim Kayıt",
+                    }
+                    for f in fk_rows
+                ]),
+                width="stretch",
+                hide_index=True,
+            )
+        else:
+            st.caption("Bu şemada tanımlı Foreign Key ilişkisi bulunmuyor.")
+
+    with st.expander("Ham Bütünlük Raporu (JSON)", expanded=False):
+        st.json(integrity)
+
     if st.button("İlişkileri Onayla ve PostgreSQL'e Geç →", type="primary"):
         st.session_state.related = True
         _go("08 · PostgreSQL Veri Merkezi")
@@ -322,30 +416,61 @@ def table_relations() -> None:
 
 def postgres_hub() -> None:
     active_schema = st.session_state.get("active_schema", "lab")
+    dsn = _active_dsn()
     _page_header("08", "PostgreSQL Veri Merkezi", f"Aktif şema (`{active_schema}`) canlı tablo ve kayıt gezgini.")
-    services = runtime.check_services()
-    cat = runtime.live_catalog(schema=active_schema)
-    table_names = list(cat.get("tables", {}).keys()) or ["customers", "products", "orders", "order_items"]
+
+    with st.expander("🔌 Dış PostgreSQL Bağlantısı (DSN)", expanded=bool(dsn)):
+        st.caption("Kendi PostgreSQL veritabanınıza bağlanmak için DSN girin. Boş bırakılırsa yerel Docker PG kullanılır.")
+        dsn_val = st.text_input(
+            "PostgreSQL Bağlantı Adresi (DSN)",
+            value=dsn or "",
+            placeholder="postgresql://kullanici:sifre@host:5432/veritabani",
+            key="hub_dsn_input",
+        )
+        dc1, dc2 = st.columns(2)
+        if dc1.button("Dış Veritabanına Bağlan", type="primary", key="hub_connect_dsn"):
+            st.session_state.active_dsn = dsn_val.strip()
+            schemas = loader.list_user_schemas(dsn=st.session_state.active_dsn or None)
+            if schemas and st.session_state.get("active_schema") not in schemas:
+                st.session_state.pending_schema = schemas[0]
+            st.rerun()
+        if dc2.button("Yerel Docker PG'ye Dön", key="hub_reset_dsn"):
+            st.session_state.active_dsn = ""
+            st.session_state.pending_schema = "lab"
+            st.rerun()
+
+    services = runtime.check_services(dsn=dsn)
+    cat = runtime.live_catalog(dsn=dsn, schema=active_schema)
+    table_names = list(cat.get("tables", {}).keys()) or ([] if dsn else ["customers", "products", "orders", "order_items"])
 
     c1, c2, c3 = st.columns(3)
     c1.metric("Aktif Şema", active_schema)
-    c2.metric("PostgreSQL Durumu", "Bağlı" if services["postgres"] else "DEMO (Kapalı)")
+    c2.metric("PostgreSQL Durumu", ("Bağlı (Dış PG)" if dsn else "Bağlı") if services["postgres"] else "DEMO (Kapalı)")
     c3.metric("Tablo Sayısı", len(table_names))
 
-    if active_schema == "lab" and services["postgres"]:
+    if active_schema == "lab" and services["postgres"] and not dsn:
         if st.button("🔄 Demo Verisini (512 Sipariş) PostgreSQL `lab` Şemasına Eşitle", type="primary"):
-            counts = loader.sync_demo_fixture_to_postgres()
+            counts = loader.sync_demo_fixture_to_postgres(dsn=dsn)
             st.session_state.imported = True
             st.success(f"PostgreSQL `lab` şeması eşitlendi: {counts}")
 
+    if not table_names:
+        st.warning(f"`{active_schema}` şemasında görüntülenecek tablo bulunamadı.")
+        return
+
     tab_name = st.selectbox("Tablo Seçin", table_names)
     if services["postgres"] and cat.get("is_live"):
-        res = runtime.execute(f"SELECT * FROM {active_schema}.{tab_name} LIMIT 30;", allow_demo=False, catalog_data=cat)
+        res = runtime.execute(
+            f"SELECT * FROM {active_schema}.{tab_name} LIMIT 30;",
+            dsn=dsn,
+            allow_demo=False,
+            catalog_data=cat,
+        )
         if res.get("rows"):
             st.dataframe(pd.DataFrame(res["rows"], columns=res["columns"]), width="stretch", hide_index=True)
         else:
             st.info(f"`{active_schema}.{tab_name}` tablosunda kayıt yok.")
-    elif tab_name in runtime.DEMO_FIXTURE:
+    elif not dsn and tab_name in runtime.DEMO_FIXTURE:
         rows = runtime.DEMO_FIXTURE[tab_name]
         st.dataframe(pd.DataFrame(rows[:20]), width="stretch", hide_index=True)
     else:
@@ -357,7 +482,7 @@ def knowledge_factory_page() -> None:
     _page_header("09", "Knowledge Dataset Factory (L2)", f"Aktif Şema: `{active_schema}` · Bilgi veri setleri ve izole şema profili.")
 
     if active_schema != "lab":
-        cat = runtime.live_catalog(schema=active_schema)
+        cat = runtime.live_catalog(dsn=_active_dsn(), schema=active_schema)
         prof = profiles.ensure_profile_from_catalog(active_schema, cat)
         st.info(f"`{active_schema}` şeması satış veri tabanından izole kendi bilgi profilini (`data/profiles/{active_schema}.json`) kullanır.")
         with st.form("add_custom_rule_form"):
@@ -398,11 +523,13 @@ def knowledge_factory_page() -> None:
 
 
 def rag_center() -> None:
-    _page_header("10", "RAG Bilgi Merkezi (L3)", "Dört sabit RAG bileşeni: Schema Linking, Hybrid Retrieval, FK Graph, Few-Shot.")
+    active_schema = st.session_state.get("active_schema", "lab")
+    active_cat = runtime.live_catalog(dsn=_active_dsn(), schema=active_schema)
+    _page_header("10", "RAG Bilgi Merkezi (L3)", f"Aktif şema (`{active_schema}`) için 4 RAG bileşeni: Schema Linking, Hybrid Retrieval, FK Graph, Few-Shot.")
     q = st.text_input("Örnek Türkçe Soru", value=st.session_state.rag_question)
     st.session_state.rag_question = q
-    ctx = rag.retrieve(q, mode="E1")
-    st.info(f"Kullanılan RAG vektör motoru: `{ctx.get('rag_backend')}` | Seçilen tablolar: {', '.join(ctx['selected_tables'])}")
+    ctx = rag.retrieve(q, live_schema=active_cat, mode="E1")
+    st.info(f"Şema: `{active_schema}` | RAG vektör motoru: `{ctx.get('rag_backend')}` | Seçilen tablolar: {', '.join(ctx['selected_tables'])}")
 
     t1, t2, t3, t4 = st.tabs(["RAG-01 Schema Linking", "RAG-02 Hybrid Retrieval", "RAG-03 FK Graph", "RAG-04 Few-Shot"])
     with t1:
@@ -410,7 +537,7 @@ def rag_center() -> None:
     with t2:
         st.dataframe(pd.DataFrame(ctx["relevant_columns"]), width="stretch", hide_index=True)
     with t3:
-        st.markdown(theme.fk_graph_svg(ctx["selected_tables"]), unsafe_allow_html=True)
+        st.markdown(theme.fk_graph_svg(ctx["selected_tables"], catalog_data=active_cat), unsafe_allow_html=True)
         st.write("JOIN Planı:", ctx["join_plan"])
         if ctx["join_ambiguities"]:
             st.warning(f"JOIN Belirsizliği: {ctx['join_ambiguities']}")
@@ -421,6 +548,8 @@ def rag_center() -> None:
 
 
 def memo_and_cb2() -> None:
+    active_schema = st.session_state.get("active_schema", "lab")
+    active_cat = runtime.live_catalog(dsn=_active_dsn(), schema=active_schema)
     _page_header("11", "MeMo (L4) ve Context Builder 2.0 (L5)", "Kurumsal bellek yönetimi ve CB01–CB12 bağlam oluşturma izi.")
     status = management.memory_status()
     c1, c2, c3, c4 = st.columns(4)
@@ -440,8 +569,8 @@ def memo_and_cb2() -> None:
             res = management.run_memory("train", device=device, epochs=3)
             st.success("Eğitim tamamlandı.") if res["ok"] else st.warning(res["stderr"] or res["stdout"])
 
-    st.subheader("Context Builder 2.0 (CB01–CB12) Canlı Önizleme")
-    ctx = rag.retrieve(st.session_state.rag_question, mode="E1")
+    st.subheader(f"Context Builder 2.0 (CB01–CB12) Canlı Önizleme · `{active_schema}`")
+    ctx = rag.retrieve(st.session_state.rag_question, live_schema=active_cat, mode="E1")
     st.write("Token Bütçesi:", ctx["token_report"])
     st.dataframe(pd.DataFrame(ctx["cb_trace"]), width="stretch", hide_index=True)
 
@@ -469,7 +598,7 @@ def _run_comparison(
     if gate["status"] != "OK":
         return {m: {**gate, "elapsed": 0.0} for m in MODE_LABELS}
 
-    services = runtime.check_services()
+    services = runtime.check_services(dsn=_active_dsn())
     results: dict[str, dict[str, Any]] = {}
     progress = st.progress(0.0, text="Karşılaştırma başlıyor...")
     for i, mode in enumerate(MODE_LABELS):
@@ -510,7 +639,7 @@ def _run_model_ab(
     if gate["status"] != "OK":
         return {model_a: {**gate, "elapsed": 0.0}, model_b: {**gate, "elapsed": 0.0}}
 
-    services = runtime.check_services()
+    services = runtime.check_services(dsn=_active_dsn())
     out: dict[str, dict[str, Any]] = {}
     for m_name in (model_a, model_b):
         start = time.perf_counter()
@@ -532,7 +661,7 @@ def _run_model_ab(
     return out
 
 
-def _render_context_panel(ctx: dict[str, Any], key_prefix: str) -> None:
+def _render_context_panel(ctx: dict[str, Any], key_prefix: str, catalog_data: dict[str, Any] | None = None) -> None:
     """Qwen'e giden tam prompt'u ve CB01–CB12 bağlam bileşenlerini gösterir."""
     tok = ctx.get("token_report", {})
     m1, m2, m3, m4 = st.columns(4)
@@ -558,7 +687,7 @@ def _render_context_panel(ctx: dict[str, Any], key_prefix: str) -> None:
     with tabs[1]:
         st.write("**Seçilen tablolar:**", ", ".join(ctx.get("selected_tables", [])) or "—")
         st.write("**Başlangıç (seed) tabloları:**", ", ".join(ctx.get("seed_tables", [])) or "—")
-        st.markdown(theme.fk_graph_svg(ctx.get("selected_tables", [])), unsafe_allow_html=True)
+        st.markdown(theme.fk_graph_svg(ctx.get("selected_tables", []), catalog_data=catalog_data), unsafe_allow_html=True)
         st.write("**JOIN planı:**")
         if ctx.get("join_plan"):
             for j in ctx["join_plan"]:
@@ -642,7 +771,7 @@ def _render_comparison(results: dict[str, dict[str, Any]], catalog_data: dict[st
     if ctxs:
         with st.expander("🧠 Modlara göre Prompt & RAG bağlamını karşılaştır", expanded=False):
             mode_pick = st.radio("İncelenecek mod", list(ctxs.keys()), format_func=lambda m: MODE_LABELS[m], horizontal=True, key="cmp_ctx_mode")
-            _render_context_panel(ctxs[mode_pick], key_prefix=f"cmp_{mode_pick}")
+            _render_context_panel(ctxs[mode_pick], key_prefix=f"cmp_{mode_pick}", catalog_data=catalog_data)
 
     # Üç SQL'i manuel onayla çalıştırıp sonuçları kıyasla
     valid_sqls = {m: r["sql"] for m, r in results.items() if r.get("sql") and runtime.validate(r["sql"], catalog_data=catalog_data)["valid"]}
@@ -651,7 +780,12 @@ def _render_comparison(results: dict[str, dict[str, Any]], catalog_data: dict[st
             exec_res: dict[str, Any] = {}
             for m, sql in valid_sqls.items():
                 try:
-                    exec_res[m] = runtime.execute(sql, allow_demo=(catalog_data is None or catalog_data.get("schema") == "lab"), catalog_data=catalog_data)
+                    exec_res[m] = runtime.execute(
+                        sql,
+                        dsn=_active_dsn(),
+                        allow_demo=(not _active_dsn() and (catalog_data is None or catalog_data.get("schema") == "lab")),
+                        catalog_data=catalog_data,
+                    )
                 except Exception as exc:  # noqa: BLE001
                     exec_res[m] = {"status": "ERROR", "error": str(exc), "rows": [], "columns": [], "row_count": 0, "source": "—"}
             st.session_state.compare_exec = exec_res
@@ -760,7 +894,7 @@ def _render_live_rag_telemetry(ctx: dict[str, Any], mode_code: str) -> None:
 def query_lab() -> None:
     active_schema = st.session_state.get("active_schema", "lab")
     active_model = st.session_state.get("active_model", runtime.DEFAULT_MODEL)
-    active_cat = runtime.live_catalog(schema=active_schema)
+    active_cat = runtime.live_catalog(dsn=_active_dsn(), schema=active_schema)
     _page_header(
         "12",
         "Türkçe Sorgu Laboratuvarı (L6–L7)",
@@ -862,7 +996,7 @@ def query_lab() -> None:
             st.session_state.pending_ctx = None
             _push_history(q, mode_code, None, gate["status"])
         else:
-            services = runtime.check_services()
+            services = runtime.check_services(dsn=_active_dsn())
             if services["ollama"]:
                 with st.spinner(f"`{active_model}` `{active_schema}` şeması için SQL üretiyor..."):
                     gen = runtime.generate_checked(
@@ -960,7 +1094,12 @@ def query_lab() -> None:
         if val["valid"]:
             st.success(f"SQLGlot Güvenlik ve Şema Doğrulaması: GEÇTİ (`{active_schema}` · Salt okunur SELECT)")
             if st.button("Onayla ve Çalıştır →", type="primary"):
-                res = runtime.execute(edited_sql, allow_demo=(active_schema == "lab"), catalog_data=active_cat)
+                res = runtime.execute(
+                    edited_sql,
+                    dsn=_active_dsn(),
+                    allow_demo=(active_schema == "lab" and not _active_dsn()),
+                    catalog_data=active_cat,
+                )
                 st.session_state.last_result = res
                 st.session_state.last_sql = edited_sql
                 st.session_state.last_question = st.session_state.question
@@ -987,7 +1126,7 @@ def query_lab() -> None:
 
     if st.session_state.get("pending_ctx"):
         with st.expander(f"🧠 Kullanılan RAG & Prompt'u Göster (CB01–CB12) · Mod {st.session_state.pending_ctx.get('mode', mode_code)}", expanded=False):
-            _render_context_panel(st.session_state.pending_ctx, key_prefix="main")
+            _render_context_panel(st.session_state.pending_ctx, key_prefix="main", catalog_data=active_cat)
 
     if st.session_state.get("compare_results") and st.session_state.get("compare_question") == q:
         _render_comparison(st.session_state.compare_results, catalog_data=active_cat)
@@ -1114,8 +1253,10 @@ def query_lab() -> None:
 
 
 def query_flow() -> None:
-    _page_header("13", "Sorgu Akışı (L0–L9)", "Katman bazlı işlem izi ve Context Builder 2.0 adımları.")
-    ctx = st.session_state.pending_ctx or rag.retrieve(st.session_state.question, mode=st.session_state.mode)
+    active_schema = st.session_state.get("active_schema", "lab")
+    active_cat = runtime.live_catalog(dsn=_active_dsn(), schema=active_schema)
+    _page_header("13", "Sorgu Akışı (L0–L9)", f"Aktif şema (`{active_schema}`) katman bazlı işlem izi ve Context Builder 2.0 adımları.")
+    ctx = st.session_state.pending_ctx or rag.retrieve(st.session_state.question, live_schema=active_cat, mode=st.session_state.mode)
     steps = [
         ("L0–L1", "Veri & PostgreSQL", f"Şema: {ctx['schema_name']} | Tablolar: {', '.join(ctx['selected_tables'])}"),
         ("L2–L3", "Türkçe NLP & RAG", f"Kavram: {len(ctx['schema_links'])} | Sütun: {len(ctx['relevant_columns'])} | Few-shot: {len(ctx['few_shot_examples'])}"),
@@ -1201,14 +1342,16 @@ def benchmark_lab() -> None:
 
 def system_status() -> None:
     _page_header("16", "Sistem Durumu", "Çalışma sözleşmesi, servis bağlantıları, geri bildirim ve oturum yönetimi.")
-    services = runtime.check_services()
+    dsn = _active_dsn()
+    services = runtime.check_services(dsn=dsn)
     mem = management.memory_status()
     fb = feedback.feedback_stats()
     active_model = st.session_state.get("active_model", runtime.DEFAULT_MODEL)
     active_schema = st.session_state.get("active_schema", "lab")
+    db_desc = f"Dış PostgreSQL ({active_schema} şeması)" if dsn else f"PostgreSQL 16 ({active_schema} şeması, port 55432)"
     st.table(pd.DataFrame([
         {"Parametre": "Aktif Üretken Model", "Değer": f"{active_model} (Ollama, API anahtarı yok · ADR-001)"},
-        {"Parametre": "Aktif Veritabanı Şeması", "Değer": f"PostgreSQL 16 ({active_schema} şeması, port 55432)"},
+        {"Parametre": "Aktif Veritabanı Şeması", "Değer": db_desc},
         {"Parametre": "Ollama Bağlantısı", "Değer": "Açık" if services["ollama"] else "Kapalı (Demo yedeği aktif)"},
         {"Parametre": "PostgreSQL Bağlantısı", "Değer": "Açık" if services["postgres"] else "Kapalı (Demo yedeği aktif)"},
         {"Parametre": "Yerel E5 Modeli (RAG-02)", "Değer": "Mevcut (models/multilingual-e5-small)" if services["e5_local"] else "Yok (Trigram RRF aktif)"},

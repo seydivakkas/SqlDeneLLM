@@ -1,8 +1,11 @@
 """Gelişmiş özellik testleri: Router, Temporal, Rule Linter, Profiles, Feedback, mode=ro Sandbox ve Self-Healing."""
 
 import sqlite3
+import io
 from datetime import date
 from pathlib import Path
+
+import pandas as pd
 
 from sqldene import feedback, profiles, rag, router, rule_linter, runtime, temporal
 
@@ -112,3 +115,133 @@ def test_profiles_and_feedback_loop(tmp_path: Path, monkeypatch) -> None:
     assert fb["recorded"] is True
     assert fb["promoted"]["saved"] is True
     assert feedback.feedback_stats(fb_file)["correct"] == 1
+
+
+def test_turkish_csv_multisheet_excel_and_public_schema(monkeypatch) -> None:
+    import io
+    from sqldene.ingestion import loader
+
+    csv_text = "Müşteri Adı;Şehir;Tutar\nAhmet Yılmaz;İstanbul;1250,50\nAyşe Kaya;Ankara;890,25\n"
+    tables = loader.parse_uploaded_tables("musteri_satislari.csv", csv_text.encode("cp1254"))
+    assert "musteri_satislari" in tables
+    df_csv = tables["musteri_satislari"]
+    assert list(df_csv.columns) == ["musteri_adi", "sehir", "tutar"]
+    assert float(df_csv["tutar"].iloc[0]) == 1250.50
+    assert df_csv["sehir"].iloc[0] == "İstanbul"
+
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        pd.DataFrame({"dept_id": [1, 2], "ad": ["Mühendislik", "Satış"]}).to_excel(writer, sheet_name="Departmanlar", index=False)
+        pd.DataFrame({"emp_id": [10], "dept_id": [1], "maas": [55000]}).to_excel(writer, sheet_name="Calisanlar", index=False)
+        pd.DataFrame().to_excel(writer, sheet_name="BosSayfa", index=False)
+    xlsx_tables = loader.parse_uploaded_tables("ik_verisi.xlsx", buf.getvalue())
+    assert set(xlsx_tables.keys()) == {"departmanlar", "calisanlar"}
+    assert len(xlsx_tables["departmanlar"]) == 2
+    assert len(xlsx_tables["calisanlar"]) == 1
+
+    class _FakeCursor:
+        def __init__(self, rows: list[tuple[str, ...]]) -> None:
+            self._rows = rows
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args) -> None:
+            return None
+
+        def execute(self, sql: str) -> None:
+            self.sql = sql
+
+        def fetchall(self):
+            return self._rows
+
+    class _FakeConn:
+        def __init__(self, rows: list[tuple[str, ...]]) -> None:
+            self._rows = rows
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args) -> None:
+            return None
+
+        def cursor(self):
+            return _FakeCursor(self._rows)
+
+    import psycopg
+
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **kw: _FakeConn([("lab",), ("public",), ("satis",)]))
+    assert loader.list_user_schemas("postgresql://fake/db") == ["lab", "public", "satis"]
+
+
+def test_dynamic_mapper_pk_fk_and_svg_graph() -> None:
+    from sqldene.ingestion import loader, mapper
+    from ui import theme
+
+    patients_df = pd.DataFrame({
+        "id": [1, 2],
+        "ad": ["Ali Veli", "Zeynep Ak"],
+    })
+    visits_df = pd.DataFrame({
+        "visit_no": [101, 102],
+        "patient_id": [1, 2],
+        "ucret": [450.0, 620.0],
+    })
+    assert loader.detect_primary_key("patients", patients_df) == "id"
+    assert loader.detect_primary_key("visits", visits_df) == "visit_no"
+
+    detected_fks = loader.detect_foreign_keys({"patients": patients_df, "visits": visits_df})
+    assert len(detected_fks) == 1
+    assert detected_fks[0] == {
+        "from_table": "visits",
+        "from_column": "patient_id",
+        "to_table": "patients",
+        "to_column": "id",
+    }
+
+    mappings = mapper.dynamic_mappings(
+        files=[
+            {"name": "patients.csv", "table": "patients", "df": patients_df},
+            {"name": "visits.csv", "table": "visits", "df": visits_df},
+        ],
+        target_schema="klinik",
+    )
+    targets = {m["target"]: m["role"] for m in mappings}
+    assert targets["klinik.patients.id"] == "PK"
+    assert targets["klinik.visits.visit_no"] == "PK"
+    assert targets["klinik.visits.patient_id"] == "FK → patients.id"
+
+    valid_res = mapper.validate_integrity({"patients": patients_df, "visits": visits_df}, schema="klinik")
+    assert valid_res["all_valid"] is True
+    assert len(valid_res["primary_keys"]) == 2
+    assert valid_res["foreign_keys"][0]["ratio"] == "2/2"
+
+    broken_visits = pd.DataFrame({"visit_no": [101], "patient_id": [999]})
+    broken_res = mapper.validate_integrity({"patients": patients_df, "visits": broken_visits}, schema="klinik")
+    assert broken_res["all_valid"] is False
+    assert broken_res["foreign_keys"][0]["ratio"] == "0/1"
+
+    custom_cat = {
+        "schema": "klinik",
+        "tables": {
+            "patients": {"primary_keys": ["id"], "columns": {"id": {"type": "INTEGER"}, "ad": {"type": "TEXT"}}},
+            "visits": {"primary_keys": ["visit_no"], "columns": {"visit_no": {"type": "INTEGER"}, "patient_id": {"type": "INTEGER"}}},
+        },
+        "foreign_keys": detected_fks,
+    }
+    svg = theme.fk_graph_svg(["visits"], catalog_data=custom_cat)
+    assert "patients" in svg
+    assert "visits" in svg
+    assert "PK visit_no" in svg
+    assert "visits.patient_id → patients.id" in svg
+
+    sqlite_q = runtime._to_sqlite_sql("SELECT v.visit_no FROM hr_demo.visits v;", schema_name="hr_demo")
+    assert "hr_demo." not in sqlite_q
+    assert "v.visit_no" in sqlite_q
+
+    if runtime.check_services()["postgres"]:
+        hr_live = loader.check_schema_integrity("hr_demo")
+        assert hr_live["schema"] == "hr_demo"
+        assert hr_live["all_valid"] is True
+        assert len(hr_live["primary_keys"]) == 3
+        assert len(hr_live["foreign_keys"]) >= 2

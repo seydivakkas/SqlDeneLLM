@@ -114,38 +114,142 @@ def topbar(page_title: str, services: dict[str, Any], active_model: str = "qwen3
     )
 
 
-def fk_graph_svg(highlight_tables: list[str] | None = None) -> str:
-    """4 tablolu lab şemasının (customers, orders, order_items, products) SVG FK grafını üretir."""
+def fk_graph_svg(
+    highlight_tables: list[str] | None = None,
+    catalog_data: dict[str, Any] | None = None,
+) -> str:
+    """Seçili veritabanı/şema için tablo kutularını ve FK oklarını dinamik SVG graf olarak çizer."""
     hi = set(highlight_tables or [])
-    boxes = [
-        ("customers", 15, 30, ["PK customer_id", "customer_name", "city"]),
-        ("orders", 215, 30, ["PK order_id", "FK customer_id", "order_date", "status"]),
-        ("order_items", 430, 30, ["PK item_id", "FK order_id", "FK product_id", "quantity", "net_amount"]),
-        ("products", 650, 30, ["PK product_id", "product_name", "unit_cost"]),
-    ]
-    arrows = [
-        '<path d="M215 80 H175" fill="none" stroke="#557ba7" stroke-width="2" marker-end="url(#arr)"/>',
-        '<path d="M430 80 H385" fill="none" stroke="#557ba7" stroke-width="2" marker-end="url(#arr)"/>',
-        '<path d="M595 100 H650" fill="none" stroke="#557ba7" stroke-width="2" marker-end="url(#arr)"/>',
-    ]
+    tables_dict = (catalog_data or {}).get("tables") or {}
+    fks_list = (catalog_data or {}).get("foreign_keys") or []
+
+    if not tables_dict:
+        boxes = [
+            ("customers", 15, 30, ["PK customer_id", "customer_name", "city"]),
+            ("orders", 215, 30, ["PK order_id", "FK customer_id", "order_date", "status"]),
+            ("order_items", 430, 30, ["PK item_id", "FK order_id", "FK product_id", "quantity", "net_amount"]),
+            ("products", 650, 30, ["PK product_id", "product_name", "unit_cost"]),
+        ]
+        arrows = [
+            '<path d="M215 80 H175" fill="none" stroke="#557ba7" stroke-width="2" marker-end="url(#arr)"/>',
+            '<path d="M430 80 H385" fill="none" stroke="#557ba7" stroke-width="2" marker-end="url(#arr)"/>',
+            '<path d="M595 100 H650" fill="none" stroke="#557ba7" stroke-width="2" marker-end="url(#arr)"/>',
+        ]
+        box_w = 165
+        view_w, view_h = 830, 190
+    else:
+        fk_cols_by_table: dict[str, set[str]] = {}
+        fk_count_by_table: dict[str, int] = {}
+        for fk in fks_list:
+            ft, fc = fk.get("from_table", ""), fk.get("from_column", "")
+            fk_cols_by_table.setdefault(ft, set()).add(fc)
+            fk_count_by_table[ft] = fk_count_by_table.get(ft, 0) + 1
+
+        ordered_names = sorted(tables_dict.keys(), key=lambda t: (fk_count_by_table.get(t, 0), t))
+        per_row = min(4, max(2, len(ordered_names))) if len(ordered_names) > 1 else 1
+        box_w = 195
+        gap_x = 55
+        gap_y = 48
+        margin_x = 20
+        margin_y = 25
+
+        prepared: list[tuple[str, list[str], int]] = []
+        for tname in ordered_names:
+            tmeta = tables_dict[tname]
+            pks = set(tmeta.get("primary_keys") or [])
+            fks_here = fk_cols_by_table.get(tname, set())
+            cols_meta = tmeta.get("columns") or {}
+            col_labels: list[str] = []
+            for idx, cname in enumerate(cols_meta.keys()):
+                is_pk = cname in pks or (not pks and idx == 0 and cname.endswith("_id"))
+                if is_pk:
+                    col_labels.append(f"PK {cname}")
+                elif cname in fks_here:
+                    col_labels.append(f"FK {cname}")
+                else:
+                    col_labels.append(cname)
+            if len(col_labels) > 7:
+                hidden = len(col_labels) - 6
+                col_labels = col_labels[:6] + [f"... (+{hidden} sütun)"]
+            box_h = 38 + max(1, len(col_labels)) * 19
+            prepared.append((tname, col_labels, box_h))
+
+        row_heights: dict[int, int] = {}
+        for idx, (_, _, box_h) in enumerate(prepared):
+            r = idx // per_row
+            row_heights[r] = max(row_heights.get(r, 0), box_h)
+
+        row_y: dict[int, int] = {}
+        cur_y = margin_y
+        max_row = (len(prepared) - 1) // per_row
+        for r in range(max_row + 1):
+            row_y[r] = cur_y
+            cur_y += row_heights[r] + gap_y
+
+        boxes = []
+        pos: dict[str, tuple[int, int, int, int]] = {}
+        for idx, (tname, col_labels, box_h) in enumerate(prepared):
+            r = idx // per_row
+            c = idx % per_row
+            x = margin_x + c * (box_w + gap_x)
+            y = row_y[r]
+            boxes.append((tname, x, y, col_labels))
+            pos[tname] = (x, y, box_w, box_h)
+
+        arrows = []
+        for idx, fk in enumerate(fks_list):
+            ft, fc = fk.get("from_table", ""), fk.get("from_column", "")
+            tt, tc = fk.get("to_table", ""), fk.get("to_column", "")
+            if ft not in pos or tt not in pos:
+                continue
+            x1, y1, w1, h1 = pos[ft]
+            x2, y2, w2, h2 = pos[tt]
+            offset = ((idx % 3) - 1) * 10
+            cy1 = y1 + min(h1 - 14, 48 + idx * 4)
+            cy2 = y2 + min(h2 - 14, 48 + idx * 4)
+            if abs(y1 - y2) <= 20:
+                if x1 > x2:
+                    sx, ex = x1, x2 + w2
+                elif x1 < x2:
+                    sx, ex = x1 + w1, x2
+                else:
+                    sx, ex = x1 + w1 // 2, x2 + w2 // 2
+                mx = (sx + ex) / 2
+                d = f"M{sx} {cy1} C{mx} {cy1 + offset}, {mx} {cy2 - offset}, {ex} {cy2}"
+            else:
+                sx = x1 + w1 // 2 + offset
+                ex = x2 + w2 // 2 + offset
+                sy = y1 if y1 > y2 else y1 + h1
+                ey = y2 + h2 if y1 > y2 else y2
+                my = (sy + ey) / 2
+                d = f"M{sx} {sy} C{sx} {my}, {ex} {my}, {ex} {ey}"
+            tip = html.escape(f"{ft}.{fc} → {tt}.{tc}")
+            arrows.append(
+                f'<path d="{d}" fill="none" stroke="#557ba7" stroke-width="2" marker-end="url(#arr)"><title>{tip}</title></path>'
+            )
+
+        cols_used = min(per_row, len(prepared))
+        view_w = max(520, margin_x * 2 + cols_used * box_w + max(0, cols_used - 1) * gap_x)
+        view_h = max(170, cur_y - gap_y + 24)
+
     svg_boxes = []
     for name, x, y, cols in boxes:
-        w = 165
-        h = 38 + len(cols) * 20
+        w = box_w
+        h = 38 + max(1, len(cols)) * 19
         stroke = "#205bb0" if name in hi else "#a8bdd5"
         header_bg = "#d2e5fb" if name in hi else "#e8f1fb"
         col_texts = "".join(
-            f'<text x="{x + 10}" y="{y + 48 + i * 20}" font-family="monospace" font-size="11" fill="#344c66">{html.escape(c)}</text>'
+            f'<text x="{x + 10}" y="{y + 46 + i * 19}" font-family="monospace" font-size="11" fill="#344c66">{html.escape(c[:26])}</text>'
             for i, c in enumerate(cols)
         )
         svg_boxes.append(
             f'<g><rect x="{x}" y="{y}" width="{w}" height="{h}" rx="7" fill="#fff" stroke="{stroke}" stroke-width="2"/>'
             f'<rect x="{x}" y="{y}" width="{w}" height="28" rx="7" fill="{header_bg}"/>'
-            f'<text x="{x + 10}" y="{y + 19}" font-weight="700" font-size="12" fill="#192b42">{name}</text>{col_texts}</g>'
+            f'<text x="{x + 10}" y="{y + 19}" font-weight="700" font-size="12" fill="#192b42">{html.escape(name[:24])}</text>{col_texts}</g>'
         )
 
     return (
-        '<svg viewBox="0 0 830 190" style="width:100%;height:auto;background:#f7f9fc;border:1px solid #dce4ed;border-radius:10px">'
+        f'<svg viewBox="0 0 {view_w} {view_h}" style="width:100%;height:auto;background:#f7f9fc;border:1px solid #dce4ed;border-radius:10px">'
         '<defs><marker id="arr" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">'
         '<path d="M0 0L6 3L0 6" fill="none" stroke="#557ba7"/></marker></defs>'
         + "".join(arrows)

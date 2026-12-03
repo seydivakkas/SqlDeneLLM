@@ -29,9 +29,33 @@ def main() -> None:
         st.markdown("### 🗄️ TRSQL Studio")
         st.caption("SqlDeneLLM v3 · Tamamen Yerel")
 
-        schemas = loader.list_user_schemas()
+        with st.expander("🔌 PostgreSQL Bağlantısı (DSN)", expanded=False):
+            dsn_input = st.text_input(
+                "Bağlantı Adresi (DSN)",
+                value=st.session_state.get("active_dsn", ""),
+                placeholder="postgresql://user:pass@host:5432/db",
+                key="sidebar_dsn_input",
+            )
+            bc1, bc2 = st.columns(2)
+            if bc1.button("Bağlan", key="sidebar_dsn_apply", width="stretch"):
+                st.session_state.active_dsn = dsn_input.strip()
+                st.session_state.pending_sql = None
+                st.session_state.pending_ctx = None
+                st.rerun()
+            if bc2.button("Yerel", key="sidebar_dsn_reset", width="stretch"):
+                st.session_state.active_dsn = ""
+                st.session_state.pending_schema = "lab"
+                st.session_state.pending_sql = None
+                st.session_state.pending_ctx = None
+                st.rerun()
+
+        active_dsn = st.session_state.get("active_dsn", "").strip() or None
+        schemas = loader.list_user_schemas(dsn=active_dsn)
         if st.session_state.active_schema not in schemas:
-            schemas = [st.session_state.active_schema] + schemas
+            if active_dsn:
+                st.session_state.active_schema = schemas[0]
+            else:
+                schemas = [st.session_state.active_schema] + schemas
         st.selectbox("Aktif PostgreSQL Şeması", schemas, key="active_schema")
 
         models = runtime.list_ollama_models()
@@ -49,9 +73,10 @@ def main() -> None:
             label_visibility="collapsed",
         )
         st.divider()
-        st.caption(f"Şema: {st.session_state.active_schema}\nModel: {st.session_state.active_model}")
+        conn_label = "Dış PostgreSQL" if active_dsn else "Yerel Docker PG"
+        st.caption(f"Bağlantı: {conn_label}\nŞema: {st.session_state.active_schema}\nModel: {st.session_state.active_model}")
 
-    services = runtime.check_services()
+    services = runtime.check_services(dsn=active_dsn)
     theme.topbar(st.session_state.page, services, active_model=st.session_state.active_model)
     pages.PAGES[st.session_state.page]()
 
