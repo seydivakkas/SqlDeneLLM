@@ -32,10 +32,33 @@ def dynamic_mappings(
     files: list[dict[str, Any]] | None = None,
     target_schema: str = "ozel_veri",
     catalog_data: dict[str, Any] | None = None,
+    staged_tables: dict[str, pd.DataFrame] | None = None,
 ) -> list[dict[str, str]]:
-    """Yüklenen dosyalar veya aktif PostgreSQL kataloğu için gerçek sütun -> hedef tip eşlemesi üretir."""
+    """Yüklenen dosyalar, hazırlanan tablolar veya aktif PostgreSQL kataloğu için sütun -> hedef tip eşlemesi üretir."""
     safe_schema = loader.sanitize_identifier(target_schema, "ozel_veri")
     rows: list[dict[str, str]] = []
+
+    def _build_df_rows(
+        tables_map: dict[str, pd.DataFrame],
+        raw_col_lookup: dict[tuple[str, str], str] | None = None,
+        file_names: dict[str, str] | None = None,
+    ) -> list[dict[str, str]]:
+        out: list[dict[str, str]] = []
+        fks = loader.detect_foreign_keys(tables_map)
+        fk_map = {(fk["from_table"], fk["from_column"]): f"{fk['to_table']}.{fk['to_column']}" for fk in fks}
+        for tname, df in tables_map.items():
+            pk_col = loader.detect_primary_key(tname, df)
+            src_prefix = file_names.get(tname, tname) if file_names else tname
+            for col in df.columns:
+                role = "PK" if col == pk_col else (f"FK → {fk_map[(tname, col)]}" if (tname, col) in fk_map else "Sütun")
+                raw_col = raw_col_lookup.get((tname, col), col) if raw_col_lookup else col
+                out.append({
+                    "source": f"{src_prefix} :: {raw_col}",
+                    "target": f"{safe_schema}.{tname}.{col}",
+                    "type": loader.infer_pg_type(df[col]),
+                    "role": role,
+                })
+        return out
 
     if files:
         tables_map: dict[str, pd.DataFrame] = {}
@@ -55,19 +78,24 @@ def dynamic_mappings(
             file_names[tname] = str(f.get("name") or tname)
 
         if tables_map:
-            fks = loader.detect_foreign_keys(tables_map)
-            fk_map = {(fk["from_table"], fk["from_column"]): f"{fk['to_table']}.{fk['to_column']}" for fk in fks}
-            for tname, df in tables_map.items():
-                pk_col = loader.detect_primary_key(tname, df)
-                for col in df.columns:
-                    role = "PK" if col == pk_col else (f"FK → {fk_map[(tname, col)]}" if (tname, col) in fk_map else "Sütun")
-                    rows.append({
-                        "source": f"{file_names[tname]} :: {raw_col_lookup.get((tname, col), col)}",
-                        "target": f"{safe_schema}.{tname}.{col}",
-                        "type": loader.infer_pg_type(df[col]),
-                        "role": role,
-                    })
-            return rows
+            return _build_df_rows(tables_map, raw_col_lookup, file_names)
+
+    if staged_tables:
+        tables_map = {}
+        raw_col_lookup = {}
+        for raw_tname, df in staged_tables.items():
+            if not isinstance(df, pd.DataFrame):
+                continue
+            tname = loader.sanitize_identifier(str(raw_tname or "tablo"))
+            clean_cols = [loader.sanitize_identifier(str(c), "sutun") for c in df.columns]
+            for raw_c, safe_c in zip(df.columns, clean_cols):
+                raw_col_lookup[(tname, safe_c)] = str(raw_c)
+            df_clean = df.copy()
+            df_clean.columns = clean_cols
+            tables_map[tname] = df_clean
+
+        if tables_map:
+            return _build_df_rows(tables_map, raw_col_lookup)
 
     if catalog_data and catalog_data.get("tables"):
         cat_schema = catalog_data.get("schema", safe_schema)
@@ -75,11 +103,28 @@ def dynamic_mappings(
             (fk["from_table"], fk["from_column"]): f"{fk['to_table']}.{fk['to_column']}"
             for fk in catalog_data.get("foreign_keys", [])
         }
-        for t in catalog_data["tables"]:
-            tname = t["table"]
-            pk_set = set(t.get("primary_keys") or [])
-            for idx, col in enumerate(t.get("columns", [])):
-                cname = col["name"]
+        raw_tables = catalog_data["tables"]
+        if isinstance(raw_tables, dict):
+            table_items = [(tname, tinfo) for tname, tinfo in raw_tables.items() if isinstance(tinfo, dict)]
+        else:
+            table_items = [(t["table"], t) for t in raw_tables if isinstance(t, dict) and "table" in t]
+
+        for tname, tinfo in table_items:
+            pk_set = set(tinfo.get("primary_keys") or [])
+            raw_cols = tinfo.get("columns", {})
+            if isinstance(raw_cols, dict):
+                col_items = [
+                    (cname, cinfo if isinstance(cinfo, dict) else {"type": cinfo})
+                    for cname, cinfo in raw_cols.items()
+                ]
+            else:
+                col_items = [
+                    (col["name"], col)
+                    for col in raw_cols
+                    if isinstance(col, dict) and "name" in col
+                ]
+
+            for idx, (cname, col) in enumerate(col_items):
                 if cname in pk_set or (not pk_set and idx == 0 and cname.endswith("_id")):
                     role = "PK"
                 elif (tname, cname) in fk_map:

@@ -440,6 +440,7 @@ def schema_mapping() -> None:
         files=st.session_state.get("files"),
         target_schema=active_schema,
         catalog_data=active_cat,
+        staged_tables=(st.session_state.get("staged_import") or {}).get("tables"),
     )
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
     if st.button("Eşlemeleri Onayla →", type="primary"):
