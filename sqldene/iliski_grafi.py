@@ -6,27 +6,69 @@ from collections import defaultdict, deque
 from typing import Any
 
 
-def _normalize_fks(fks: list[dict[str, str]]) -> dict[str, list[dict[str, str]]]:
-    adj: dict[str, list[dict[str, str]]] = defaultdict(list)
+def _fk_col_pairs(fk: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Tekil veya bileşik FK/kenar sözlüğünden kaynak ve hedef sütun listelerini çıkarır."""
+    raw_from = fk.get("from_columns")
+    if isinstance(raw_from, (list, tuple)):
+        from_cols = [str(c).strip() for c in raw_from if str(c).strip()]
+    else:
+        from_cols = [c.strip() for c in str(fk.get("from_column") or "").split(",") if c.strip()]
+
+    raw_to = fk.get("to_columns")
+    if isinstance(raw_to, (list, tuple)):
+        to_cols = [str(c).strip() for c in raw_to if str(c).strip()]
+    else:
+        to_cols = [c.strip() for c in str(fk.get("to_column") or "").split(",") if c.strip()]
+    return from_cols, to_cols
+
+
+def format_join_condition(
+    from_table: str,
+    from_cols: list[str],
+    to_table: str,
+    to_cols: list[str],
+) -> str:
+    """Tekil veya bileşik FK için `a.c1 = b.p1 AND a.c2 = b.p2` biçiminde JOIN koşulu üretir."""
+    pairs = list(zip(from_cols, to_cols))
+    if not pairs:
+        return f"{from_table}.{', '.join(from_cols)} = {to_table}.{', '.join(to_cols)}"
+    return " AND ".join(f"{from_table}.{fc} = {to_table}.{tc}" for fc, tc in pairs)
+
+
+def _normalize_fks(fks: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    adj: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for fk in fks:
         ft = fk["from_table"]
-        fc = fk["from_column"]
         tt = fk["to_table"]
-        tc = fk["to_column"]
-        adj[ft].append({
+        from_cols, to_cols = _fk_col_pairs(fk)
+        fc = ", ".join(from_cols)
+        tc = ", ".join(to_cols)
+        fwd: dict[str, Any] = {
             "from_table": ft,
             "from_column": fc,
+            "from_columns": from_cols,
             "to_table": tt,
             "to_column": tc,
-            "join": f"{ft}.{fc} = {tt}.{tc}",
-        })
-        adj[tt].append({
+            "to_columns": to_cols,
+            "join": format_join_condition(ft, from_cols, tt, to_cols),
+        }
+        rev: dict[str, Any] = {
             "from_table": tt,
             "from_column": tc,
+            "from_columns": to_cols,
             "to_table": ft,
             "to_column": fc,
-            "join": f"{tt}.{tc} = {ft}.{fc}",
-        })
+            "to_columns": from_cols,
+            "join": format_join_condition(tt, to_cols, ft, from_cols),
+        }
+        if fk.get("from_schema"):
+            fwd["from_schema"] = fk["from_schema"]
+            rev["to_schema"] = fk["from_schema"]
+        if fk.get("to_schema"):
+            fwd["to_schema"] = fk["to_schema"]
+            rev["from_schema"] = fk["to_schema"]
+        adj[ft].append(fwd)
+        adj[tt].append(rev)
     return adj
 
 
@@ -155,18 +197,24 @@ def infer_virtual_fks(
     covered: set[tuple[str, str]] = set()
     for fk in existing_fks or []:
         ft = fk.get("from_table", "")
-        fc = fk.get("from_column", "")
         tt = fk.get("to_table", "")
-        tc = fk.get("to_column", "")
+        from_cols, to_cols = _fk_col_pairs(fk)
+        fc = ", ".join(from_cols) if from_cols else fk.get("from_column", "")
+        tc = ", ".join(to_cols) if to_cols else fk.get("to_column", "")
         if ft and fc and tt and tc:
-            result.append({
+            entry: dict[str, Any] = {
                 "from_table": ft,
                 "from_column": fc,
                 "to_table": tt,
                 "to_column": tc,
                 "inferred": bool(fk.get("inferred", False)),
-            })
-            covered.add((ft, fc))
+            }
+            if len(from_cols) > 1 and len(from_cols) == len(to_cols):
+                entry["from_columns"] = from_cols
+                entry["to_columns"] = to_cols
+            result.append(entry)
+            for col_item in (from_cols or [fc]):
+                covered.add((ft, col_item))
 
     pk_suffixes = ("_id", "_no", "_kod", "_kodu", "_key")
     pk_by_table: dict[str, str] = {}

@@ -286,6 +286,7 @@ def live_catalog(dsn: str | None = None, schema: str = "lab") -> dict[str, Any]:
                 cur.execute(
                     """
                     SELECT
+                        con.oid AS constraint_oid,
                         src_tbl.relname AS table_name,
                         src_col.attname AS column_name,
                         dst_tbl.relname AS foreign_table_name,
@@ -299,20 +300,35 @@ def live_catalog(dsn: str | None = None, schema: str = "lab") -> dict[str, Any]:
                     JOIN pg_attribute src_col ON src_col.attrelid = src_tbl.oid AND src_col.attnum = sk.attnum
                     JOIN pg_attribute dst_col ON dst_col.attrelid = dst_tbl.oid AND dst_col.attnum = dk.attnum
                     WHERE con.contype = 'f'
-                      AND ns.nspname = %s;
+                      AND ns.nspname = %s
+                    ORDER BY con.oid, sk.ord;
                     """,
                     (target_schema,),
                 )
                 fk_rows = cur.fetchall()
-                live_fks = [
-                    {
-                        "from_table": r[0],
-                        "from_column": r[1],
-                        "to_table": r[2],
-                        "to_column": r[3],
+                fk_groups: dict[tuple[Any, str, str], dict[str, Any]] = {}
+                for con_oid, ft, fc, tt, tc in fk_rows:
+                    grp = fk_groups.setdefault(
+                        (con_oid, ft, tt),
+                        {"from_table": ft, "to_table": tt, "from_cols": [], "to_cols": []},
+                    )
+                    grp["from_cols"].append(fc)
+                    grp["to_cols"].append(tc)
+
+                live_fks: list[dict[str, Any]] = []
+                for grp in fk_groups.values():
+                    f_cols = grp["from_cols"]
+                    t_cols = grp["to_cols"]
+                    entry: dict[str, Any] = {
+                        "from_table": grp["from_table"],
+                        "from_column": ", ".join(f_cols),
+                        "to_table": grp["to_table"],
+                        "to_column": ", ".join(t_cols),
                     }
-                    for r in fk_rows
-                ]
+                    if len(f_cols) > 1:
+                        entry["from_columns"] = f_cols
+                        entry["to_columns"] = t_cols
+                    live_fks.append(entry)
                 merged = rag.catalog({
                     "schema": target_schema,
                     "tables": live_tables,

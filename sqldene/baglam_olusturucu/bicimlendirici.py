@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sqldene import bilgi_tabani as knowledge
+from sqldene import iliski_grafi as fk_graph, bilgi_tabani as knowledge
 
 if TYPE_CHECKING:
     from sqldene.baglam_olusturucu.olusturucu import ContextBundle, ContextConfig
@@ -68,9 +68,9 @@ def build_joins(bundle: "ContextBundle") -> "ContextBundle":
         ts = edge.get("to_schema") or tables_meta.get(tt, {}).get("schema") or bundle.schema_name
         ft_clean = ft.split(".", 1)[-1]
         tt_clean = tt.split(".", 1)[-1]
+        from_cols, to_cols = fk_graph._fk_col_pairs(edge)
         joins.append(
-            f"{fs}.{ft_clean}.{edge['from_column']} = "
-            f"{ts}.{tt_clean}.{edge['to_column']}"
+            fk_graph.format_join_condition(f"{fs}.{ft_clean}", from_cols, f"{ts}.{tt_clean}", to_cols)
         )
     bundle.join_section = list(dict.fromkeys(joins))
     return bundle
