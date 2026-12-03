@@ -267,16 +267,73 @@ def ensure_profile_from_catalog(schema_name: str, catalog_data: dict[str, Any]) 
     sig = sorted(catalog_data.get("tables", {}).keys())
     existing_shots: list[dict[str, Any]] = prof.get("few_shots", [])
     has_auto = any(fs.get("auto_generated") for fs in existing_shots)
-    if sig and (prof.get("tables_signature") != sig or not has_auto):
+    already_initialized = bool(prof.get("auto_shots_initialized")) or has_auto
+    if sig and (prof.get("tables_signature") != sig or not already_initialized):
         user_shots = [fs for fs in existing_shots if not fs.get("auto_generated")]
         auto_shots = synthesize_few_shots(schema_name, catalog_data)
         prof["few_shots"] = user_shots + auto_shots
         prof["tables_signature"] = sig
+        prof["auto_shots_initialized"] = True
         changed = True
 
     if changed:
         save_profile(schema_name, prof)
     return prof
+
+
+def update_column_descriptions(schema_name: str, rows: list[dict[str, str]]) -> dict[str, Any]:
+    """Özel şema profilindeki sütun açıklamalarını toplu günceller."""
+    prof = load_profile(schema_name)
+    c_descs = prof.setdefault("column_descriptions", {})
+    updated = 0
+    for row in rows:
+        tname = str(row.get("Tablo") or row.get("table") or "").strip()
+        cname = str(row.get("Sütun") or row.get("column") or "").strip()
+        desc = str(row.get("Açıklama") if "Açıklama" in row else row.get("description", "")).strip()
+        if not tname or not cname:
+            continue
+        t_cols = c_descs.setdefault(tname, {})
+        if t_cols.get(cname) != desc:
+            t_cols[cname] = desc
+            updated += 1
+    save_profile(schema_name, prof)
+    return {"updated": updated}
+
+
+def reset_schema_descriptions(schema_name: str, catalog_data: dict[str, Any]) -> dict[str, Any]:
+    """Tablo ve sütun açıklamalarını katalogdan otomatik anlamsal etiketlerle yeniden üretir."""
+    prof = load_profile(schema_name)
+    t_descs: dict[str, str] = {}
+    c_descs: dict[str, dict[str, str]] = {}
+    for tname, tinfo in catalog_data.get("tables", {}).items():
+        t_descs[tname] = tinfo.get("description") or f"{schema_name}.{tname} veri tablosu"
+        t_cols: dict[str, str] = {}
+        for cname, cinfo in tinfo.get("columns", {}).items():
+            sem = knowledge.semantic_tags_for_column(tname, cname, cinfo)
+            base_desc = cinfo.get("description") or f"{cname} ({cinfo.get('type', 'TEXT')})"
+            t_cols[cname] = f"{base_desc} · {sem}" if sem and sem not in base_desc else base_desc
+        c_descs[tname] = t_cols
+    prof["table_descriptions"] = t_descs
+    prof["column_descriptions"] = c_descs
+    save_profile(schema_name, prof)
+    return prof
+
+
+def delete_profile_synonym(schema_name: str, phrase: str, target: str) -> dict[str, Any]:
+    """Özel şema profilinden eşleşen RAG-01 kavram eşlemesini siler."""
+    prof = load_profile(schema_name)
+    syns: list[dict[str, Any]] = prof.get("synonyms", [])
+    norm_ph = knowledge.normalized(phrase)
+    tgt_clean = target.strip()
+    kept = [
+        item for item in syns
+        if not (knowledge.normalized(item.get("phrase", "")) == norm_ph and str(item.get("target", "")).strip() == tgt_clean)
+    ]
+    deleted = len(kept) != len(syns)
+    if deleted:
+        prof["synonyms"] = kept
+        save_profile(schema_name, prof)
+    return {"deleted": deleted, "remaining": len(kept)}
 
 
 def add_profile_rule(
@@ -289,7 +346,11 @@ def add_profile_rule(
     """Özel şema profiline yeni bir iş kuralı ekler."""
     prof = load_profile(schema_name)
     rules: list[dict[str, Any]] = prof.setdefault("business_rules", [])
-    rid = f"CR{len(rules) + 1:02d}"
+    existing_ids = {r.get("id") for r in rules}
+    n = len(rules) + 1
+    while f"CR{n:02d}" in existing_ids:
+        n += 1
+    rid = f"CR{n:02d}"
     entry = {
         "id": rid,
         "title": title.strip() or rid,
@@ -300,6 +361,41 @@ def add_profile_rule(
     rules.append(entry)
     save_profile(schema_name, prof)
     return entry
+
+
+def update_profile_rule(
+    schema_name: str,
+    rule_id: str,
+    title: str,
+    rule_text: str,
+    must_contain: str = "",
+    tables: list[str] | None = None,
+) -> dict[str, Any]:
+    """Özel şema profilindeki mevcut bir iş kuralını günceller."""
+    prof = load_profile(schema_name)
+    rules: list[dict[str, Any]] = prof.get("business_rules", [])
+    for r in rules:
+        if r.get("id") == rule_id:
+            r["title"] = title.strip() or rule_id
+            r["rule"] = rule_text.strip()
+            r["must_contain"] = must_contain.strip()
+            if tables is not None:
+                r["tables"] = list(tables)
+            save_profile(schema_name, prof)
+            return {"updated": True, "record": r}
+    return {"updated": False, "reason": f"Kural bulunamadı: {rule_id}"}
+
+
+def delete_profile_rule(schema_name: str, rule_id: str) -> dict[str, Any]:
+    """Özel şema profilinden bir iş kuralını siler."""
+    prof = load_profile(schema_name)
+    rules: list[dict[str, Any]] = prof.get("business_rules", [])
+    kept = [r for r in rules if r.get("id") != rule_id]
+    deleted = len(kept) != len(rules)
+    if deleted:
+        prof["business_rules"] = kept
+        save_profile(schema_name, prof)
+    return {"deleted": deleted, "remaining": len(kept)}
 
 
 def add_profile_few_shot(
@@ -316,13 +412,49 @@ def add_profile_few_shot(
         if knowledge.normalized(item.get("question", "")) == q_norm:
             return {"saved": False, "reason": f"Bu soru `{schema_name}` profilinde zaten kayıtlı ({item.get('id')})."}
 
+    existing_ids = {s.get("id") for s in shots}
+    n = len(shots) + 1
+    while f"CFS{n:02d}" in existing_ids:
+        n += 1
     rec = {
-        "id": f"CFS{len(shots) + 1:02d}",
+        "id": f"CFS{n:02d}",
         "question": " ".join(question.split()).strip(),
         "sql": sql.strip(),
         "tables": list(tables or []),
         "tags": [schema_name],
+        "auto_generated": False,
     }
     shots.append(rec)
     save_profile(schema_name, prof)
     return {"saved": True, "record": rec, "total": len(shots)}
+
+
+def delete_profile_few_shot(schema_name: str, shot_id: str) -> dict[str, Any]:
+    """Özel şema profilinden bir few-shot örneğini siler."""
+    prof = load_profile(schema_name)
+    shots: list[dict[str, Any]] = prof.get("few_shots", [])
+    kept = [s for s in shots if s.get("id") != shot_id]
+    deleted = len(kept) != len(shots)
+    if deleted:
+        prof["few_shots"] = kept
+        prof["auto_shots_initialized"] = True
+        save_profile(schema_name, prof)
+    return {"deleted": deleted, "remaining": len(kept)}
+
+
+def refresh_auto_few_shots(schema_name: str, catalog_data: dict[str, Any]) -> dict[str, Any]:
+    """Kullanıcı örneklerini koruyarak otomatik AFS* few-shot örneklerini yeniden sentezler."""
+    prof = load_profile(schema_name)
+    existing_shots: list[dict[str, Any]] = prof.get("few_shots", [])
+    user_shots = [fs for fs in existing_shots if not fs.get("auto_generated")]
+    auto_shots = synthesize_few_shots(schema_name, catalog_data)
+    prof["few_shots"] = user_shots + auto_shots
+    prof["tables_signature"] = sorted(catalog_data.get("tables", {}).keys())
+    prof["auto_shots_initialized"] = True
+    save_profile(schema_name, prof)
+    return {
+        "refreshed": True,
+        "auto_count": len(auto_shots),
+        "user_count": len(user_shots),
+        "total": len(prof["few_shots"]),
+    }

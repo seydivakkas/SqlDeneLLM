@@ -488,10 +488,83 @@ def knowledge_factory_page() -> None:
     if active_schema != "lab":
         cat = runtime.live_catalog(dsn=_active_dsn(), schema=active_schema)
         prof = profiles.ensure_profile_from_catalog(active_schema, cat)
-        st.info(f"`{active_schema}` şeması satış veri tabanından izole kendi bilgi profilini (`data/profiles/{active_schema}.json`) kullanır.")
-        f_c1, f_c2 = st.columns(2)
-        with f_c1:
-            with st.form("add_custom_rule_form"):
+        st.info(
+            f"`{active_schema}` şeması satış veri tabanından izole kendi bilgi profilini "
+            f"(`data/profiles/{active_schema}.json`) kullanır. Tüm ekleme, düzenleme ve silme işlemleri burada kalıcı olarak saklanır."
+        )
+
+        dyn_syns = knowledge.dynamic_synonyms_for_catalog(cat, extra_synonyms=prof.get("synonyms"))
+        user_syns = prof.get("synonyms", [])
+        rules_list = prof.get("business_rules", [])
+        shots_list = prof.get("few_shots", [])
+
+        p_tab1, p_tab2, p_tab3, p_tab4 = st.tabs([
+            "Şema Sözlüğü (Düzenle)",
+            f"RAG-01 Kavramlar ({len(user_syns)} özel · {len(dyn_syns)} toplam)",
+            f"İş Kuralları ({len(rules_list)})",
+            f"RAG-04 Few-Shot ({len(shots_list)})",
+        ])
+
+        with p_tab1:
+            rows = [
+                {"Tablo": t, "Sütun": c, "Açıklama": desc}
+                for t, cols in prof.get("column_descriptions", {}).items()
+                for c, desc in cols.items()
+            ]
+            if rows:
+                edited_df = st.data_editor(
+                    pd.DataFrame(rows),
+                    disabled=["Tablo", "Sütun"],
+                    width="stretch",
+                    hide_index=True,
+                    key=f"kf_desc_editor_{active_schema}",
+                )
+                d_c1, d_c2 = st.columns(2)
+                if d_c1.button("💾 Açıklamaları Kaydet", type="primary", key=f"kf_save_desc_{active_schema}", width="stretch"):
+                    upd = profiles.update_column_descriptions(active_schema, edited_df.to_dict("records"))
+                    st.success(f"{upd['updated']} sütun açıklaması güncellendi.")
+                    st.rerun()
+                if d_c2.button("🔄 Otomatik Açıklamalara Sıfırla", key=f"kf_reset_desc_{active_schema}", width="stretch"):
+                    profiles.reset_schema_descriptions(active_schema, cat)
+                    st.success("Şema açıklamaları katalogdan otomatik olarak sıfırlandı.")
+                    st.rerun()
+            else:
+                st.info("Bu şemada düzenlenecek sütun bulunamadı.")
+
+        with p_tab2:
+            avail_targets = [f"{t}.{c}" for t, ti in cat.get("tables", {}).items() for c in ti.get("columns", {}).keys()]
+            if avail_targets:
+                st.caption("Örnek hedefler: " + ", ".join(f"`{t}`" for t in avail_targets[:8]))
+            with st.form(f"add_custom_synonym_form_{active_schema}"):
+                st.subheader(f"🔗 `{active_schema}` İçin RAG-01 Kavram Eşlemesi Ekle")
+                sc1, sc2 = st.columns(2)
+                s_phrase = sc1.text_input("Türkçe Kavram", placeholder="Örn: brüt ücret")
+                s_target = sc2.text_input("Hedef Tablo / Sütun", placeholder="Örn: employees.salary")
+                if st.form_submit_button("Kavramı Profile Kaydet", type="primary") and s_phrase.strip() and s_target.strip():
+                    s_res = profiles.add_profile_synonym(active_schema, s_phrase, s_target)
+                    if s_res.get("saved"):
+                        st.success(f"Kavram kaydedildi: `{s_phrase}` → `{s_target}`")
+                        st.rerun()
+                    else:
+                        st.warning(s_res.get("reason", "Kaydedilemedi."))
+
+            st.subheader(f"Özel Kavram Eşlemeleri ({len(user_syns)})")
+            if not user_syns:
+                st.caption("Henüz elle eklenmiş kavram yok; yukarıdaki formdan ekleyebilirsiniz.")
+            else:
+                for idx, syn in enumerate(user_syns):
+                    r1, r2, r3 = st.columns([3, 3, 1])
+                    r1.markdown(f"**{syn.get('phrase', '')}**")
+                    r2.code(syn.get("target", ""), language="text")
+                    if r3.button("🗑️ Sil", key=f"del_syn_{active_schema}_{idx}", width="stretch"):
+                        profiles.delete_profile_synonym(active_schema, syn.get("phrase", ""), syn.get("target", ""))
+                        st.rerun()
+
+            with st.expander(f"Otomatik + Özel Tüm RAG-01 Kavramları ({len(dyn_syns)})", expanded=False):
+                st.dataframe(pd.DataFrame(dyn_syns), width="stretch", hide_index=True)
+
+        with p_tab3:
+            with st.form(f"add_custom_rule_form_{active_schema}"):
                 st.subheader(f"➕ `{active_schema}` İçin Yeni İş Kuralı Ekle")
                 r_title = st.text_input("Kural Başlığı", placeholder="Örn: Yalnızca Aktif Çalışanlar")
                 r_text = st.text_area("Kural Açıklaması", placeholder="Örn: Maaş ortalamalarında is_active = True olan çalışanlar dahil edilir.")
@@ -500,50 +573,73 @@ def knowledge_factory_page() -> None:
                     added = profiles.add_profile_rule(active_schema, r_title, r_text, must_contain=r_must)
                     st.success(f"Kural kaydedildi: {added['id']} — {added['title']}")
                     st.rerun()
-        with f_c2:
-            with st.form("add_custom_synonym_form"):
-                st.subheader(f"🔗 `{active_schema}` İçin RAG-01 Kavram Eşlemesi Ekle")
-                s_phrase = st.text_input("Türkçe Kavram", placeholder="Örn: brüt ücret")
-                s_target = st.text_input("Hedef Tablo / Sütun", placeholder="Örn: employees.salary")
-                if st.form_submit_button("Kavramı Profile Kaydet") and s_phrase.strip() and s_target.strip():
-                    s_res = profiles.add_profile_synonym(active_schema, s_phrase, s_target)
-                    if s_res.get("saved"):
-                        st.success(f"Kavram kaydedildi: `{s_phrase}` → `{s_target}`")
-                        st.rerun()
-                    else:
-                        st.warning(s_res.get("reason", "Kaydedilemedi."))
 
-        dyn_syns = knowledge.dynamic_synonyms_for_catalog(cat, extra_synonyms=prof.get("synonyms"))
-        p_tab1, p_tab2, p_tab3, p_tab4 = st.tabs([
-            "Otomatik Şema Sözlüğü",
-            f"RAG-01 Kavramlar ({len(dyn_syns)})",
-            f"Özel İş Kuralları ({len(prof.get('business_rules', []))})",
-            f"RAG-04 Few-Shot ({len(prof.get('few_shots', []))})",
-        ])
-        with p_tab1:
-            rows = [
-                {"Tablo": t, "Sütun": c, "Açıklama": desc}
-                for t, cols in prof.get("column_descriptions", {}).items()
-                for c, desc in cols.items()
-            ]
-            st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
-        with p_tab2:
-            st.dataframe(pd.DataFrame(dyn_syns), width="stretch", hide_index=True)
-        with p_tab3:
-            st.dataframe(pd.DataFrame(prof.get("business_rules", [])), width="stretch", hide_index=True)
+            st.subheader(f"Kayıtlı İş Kuralları ({len(rules_list)})")
+            if not rules_list:
+                st.caption("Bu şema için kayıtlı özel iş kuralı yok.")
+            else:
+                for r in rules_list:
+                    rid = r.get("id", "")
+                    with st.expander(f"{rid} · {r.get('title', '')}", expanded=False):
+                        ed_title = st.text_input("Başlık", value=r.get("title", ""), key=f"rule_title_{active_schema}_{rid}")
+                        ed_text = st.text_area("Kural Açıklaması", value=r.get("rule", ""), key=f"rule_text_{active_schema}_{rid}")
+                        ed_must = st.text_input("Denetçi İfadesi (must_contain)", value=r.get("must_contain", ""), key=f"rule_must_{active_schema}_{rid}")
+                        rb1, rb2 = st.columns(2)
+                        if rb1.button("💾 Güncelle", key=f"upd_rule_{active_schema}_{rid}", width="stretch"):
+                            profiles.update_profile_rule(active_schema, rid, ed_title, ed_text, must_contain=ed_must)
+                            st.success(f"{rid} güncellendi.")
+                            st.rerun()
+                        if rb2.button("🗑️ Sil", key=f"del_rule_{active_schema}_{rid}", width="stretch"):
+                            profiles.delete_profile_rule(active_schema, rid)
+                            st.rerun()
+
         with p_tab4:
-            fs_rows = [
-                {
-                    "ID": fs.get("id"),
-                    "Kaynak": "Otomatik Şema Few-Shot" if fs.get("auto_generated") else "Kullanıcı Onaylı",
-                    "Soru": fs.get("question"),
-                    "SQL": fs.get("sql"),
-                }
-                for fs in prof.get("few_shots", [])
-            ]
-            st.dataframe(pd.DataFrame(fs_rows), width="stretch", hide_index=True)
+            if st.button("🔄 Otomatik Few-Shot'ları (AFS) Yenile", key=f"refresh_afs_{active_schema}"):
+                ref_res = profiles.refresh_auto_few_shots(active_schema, cat)
+                st.success(f"{ref_res['auto_count']} otomatik örnek yenilendi (kullanıcı örnekleri korundu: {ref_res['user_count']}).")
+                st.rerun()
+
+            with st.form(f"add_custom_fs_form_{active_schema}"):
+                st.subheader(f"➕ `{active_schema}` İçin Manuel Few-Shot SQL Ekle")
+                fs_q = st.text_input("Türkçe Soru", placeholder="Örn: Aktif çalışan sayısını göster.")
+                fs_sql = st.text_area("PostgreSQL SELECT Sorgusu", placeholder=f"SELECT COUNT(*) FROM {active_schema}.<tablo>;")
+                if st.form_submit_button("Few-Shot Ekle", type="primary") and fs_q.strip() and fs_sql.strip():
+                    val = runtime.validate(fs_sql, catalog_data=cat)
+                    if not val["valid"]:
+                        st.error(f"SQL doğrulama hatası: {val['error']}")
+                    else:
+                        fs_res = profiles.add_profile_few_shot(
+                            active_schema,
+                            fs_q,
+                            fs_sql,
+                            tables=val.get("tables", []),
+                        )
+                        if fs_res.get("saved"):
+                            st.success(f"Few-Shot kaydedildi: {fs_res['record']['id']}")
+                            st.rerun()
+                        else:
+                            st.warning(fs_res.get("reason", "Kaydedilemedi."))
+
+            st.subheader(f"Kayıtlı Few-Shot Örnekleri ({len(shots_list)})")
+            if not shots_list:
+                st.caption("Kayıtlı few-shot yok. Yukarıdan ekleyebilir veya 'Otomatik Few-Shot'ları Yenile' düğmesini kullanabilirsiniz.")
+            else:
+                for fs in shots_list:
+                    fs_id = fs.get("id", "")
+                    origin = "Otomatik Şema Few-Shot" if fs.get("auto_generated") else "Kullanıcı Onaylı"
+                    with st.container(border=True):
+                        fc1, fc2 = st.columns([5, 1])
+                        fc1.markdown(f"**`{fs_id}`** · *{origin}* — {fs.get('question', '')}")
+                        if fc2.button("🗑️ Sil", key=f"del_fs_{active_schema}_{fs_id}", width="stretch"):
+                            profiles.delete_profile_few_shot(active_schema, fs_id)
+                            st.rerun()
+                        st.code(fs.get("sql", ""), language="sql")
         return
 
+    st.info(
+        "`lab` şeması 40 Gold SQL ve 100 senaryo benchmark verisini korumak için salt okunurdur. "
+        "Tam Ekle / Düzenle / Sil / Yenile yönetimi için sol menüden `hr_demo` veya kendi yüklediğiniz bir şemayı seçin."
+    )
     inv = knowledge_factory.dataset_inventory()
     st.dataframe(pd.DataFrame(inv), width="stretch", hide_index=True)
 

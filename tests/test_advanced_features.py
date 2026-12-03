@@ -319,3 +319,68 @@ def test_all_four_rag_engines_dynamic_on_unseen_schema(tmp_path: Path, monkeypat
         assert len(hr_ctx["relevant_columns"]) >= 4
         assert len(hr_ctx["join_plan"]) >= 1
         assert len(hr_ctx["few_shot_examples"]) >= 1
+
+
+def test_profile_full_crud_and_refresh(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(profiles, "PROFILES_DIR", tmp_path / "profiles")
+    cat = {
+        "schema": "okul",
+        "is_custom_schema": True,
+        "tables": {
+            "students": {
+                "primary_keys": ["student_id"],
+                "columns": {
+                    "student_id": {"type": "INTEGER"},
+                    "full_name": {"type": "TEXT", "samples": ["Ali Yılmaz"]},
+                    "gpa": {"type": "NUMERIC", "samples": [3.5, 3.8]},
+                },
+            },
+        },
+        "foreign_keys": [],
+    }
+    prof = profiles.ensure_profile_from_catalog("okul", cat)
+    assert any(fs["id"] == "AFS01" for fs in prof["few_shots"])
+
+    # 1. Sütun açıklamalarını güncelle ve sıfırla
+    upd_desc = profiles.update_column_descriptions("okul", [
+        {"Tablo": "students", "Sütun": "gpa", "Açıklama": "Genel Not Ortalaması (4.0 üzerinden)"},
+    ])
+    assert upd_desc["updated"] == 1
+    assert profiles.load_profile("okul")["column_descriptions"]["students"]["gpa"] == "Genel Not Ortalaması (4.0 üzerinden)"
+
+    reset_prof = profiles.reset_schema_descriptions("okul", cat)
+    assert "gpa (NUMERIC)" in reset_prof["column_descriptions"]["students"]["gpa"]
+
+    # 2. RAG-01 kavram ekle & sil
+    syn_add = profiles.add_profile_synonym("okul", "başarı puanı", "students.gpa")
+    assert syn_add["saved"] is True
+    syn_del = profiles.delete_profile_synonym("okul", "başarı puanı", "students.gpa")
+    assert syn_del["deleted"] is True
+    assert syn_del["remaining"] == 0
+
+    # 3. İş kuralı ekle, güncelle & sil
+    r1 = profiles.add_profile_rule("okul", "Aktiflik", "Yalnız aktif öğrenciler", must_contain="gpa")
+    r_upd = profiles.update_profile_rule("okul", r1["id"], "Yüksek Başarı", "GPA >= 2.0 filtresi", must_contain="gpa >=")
+    assert r_upd["updated"] is True
+    assert profiles.load_profile("okul")["business_rules"][0]["title"] == "Yüksek Başarı"
+    r_del = profiles.delete_profile_rule("okul", r1["id"])
+    assert r_del["deleted"] is True
+    assert r_del["remaining"] == 0
+
+    # 4. Few-shot ekle, sil (AFS01 silindikten sonra geri gelmemeli) & otomatik yenile (kullanıcı örneği korunmalı)
+    cfs = profiles.add_profile_few_shot("okul", "Ortalama GPA nedir?", "SELECT AVG(gpa) FROM okul.students;", tables=["students"])
+    assert cfs["saved"] is True
+    afs_del = profiles.delete_profile_few_shot("okul", "AFS01")
+    assert afs_del["deleted"] is True
+
+    reloaded = profiles.ensure_profile_from_catalog("okul", cat)
+    assert not any(fs["id"] == "AFS01" for fs in reloaded["few_shots"])
+    assert any(fs["id"] == cfs["record"]["id"] for fs in reloaded["few_shots"])
+
+    ref = profiles.refresh_auto_few_shots("okul", cat)
+    assert ref["refreshed"] is True
+    assert ref["user_count"] == 1
+    assert ref["auto_count"] >= 1
+    final_prof = profiles.load_profile("okul")
+    assert any(fs["id"] == cfs["record"]["id"] for fs in final_prof["few_shots"])
+    assert any(fs["id"] == "AFS01" for fs in final_prof["few_shots"])
