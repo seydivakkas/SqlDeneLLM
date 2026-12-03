@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -15,7 +16,7 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
-from sqldene import bilgi_tabani as knowledge, bellek as memory, rag_motoru as rag, yonlendirici as router, kural_denetcisi as rule_linter
+from sqldene import bilgi_tabani as knowledge, bellek as memory, hassas_veri as sensitive_policy, rag_motoru as rag, yonlendirici as router, kural_denetcisi as rule_linter
 
 DEFAULT_DSN = os.getenv(
     "SQLDENE_DSN",
@@ -39,7 +40,29 @@ FORBIDDEN_FUNCTIONS = {
     "pg_terminate_backend",
     "pg_cancel_backend",
     "pg_reload_conf",
+    "query_to_xml",
 }
+
+_DANGEROUS_FUNC_PREFIXES: tuple[str, ...] = (
+    "pg_",
+    "lo_",
+    "dblink",
+    "brin_",
+    "gin_",
+    "txid_",
+    "query_to_",
+)
+
+ALLOWED_PG_FUNCTIONS: frozenset[str] = frozenset({
+    "count", "sum", "avg", "min", "max", "coalesce", "nullif", "greatest", "least",
+    "round", "ceil", "ceiling", "floor", "abs", "trunc", "mod", "power", "sqrt",
+    "lower", "upper", "trim", "btrim", "ltrim", "rtrim", "length", "char_length",
+    "substring", "substr", "replace", "split_part", "concat", "concat_ws", "left", "right",
+    "to_char", "to_date", "to_timestamp", "date_trunc", "date_part", "extract", "age",
+    "now", "current_date", "current_timestamp", "make_date",
+    "row_number", "rank", "dense_rank", "lag", "lead", "first_value", "last_value", "ntile",
+    "string_agg", "array_agg", "jsonb_agg", "json_agg", "unnest", "cast", "bool_and", "bool_or",
+})
 
 FORBIDDEN_SCHEMAS = {"pg_catalog", "information_schema", "pg_toast"}
 
@@ -299,7 +322,10 @@ def normalize_pg_dialect(sql: str, catalog_data: dict[str, Any] | None = None) -
     table_names = set(cat.get("tables", {}).keys())
     if schema_name and table_names:
         try:
-            stmt = sqlglot.parse_one(s, read="postgres")
+            stmts = sqlglot.parse(s, read="postgres")
+            if len(stmts) != 1 or stmts[0] is None:
+                return s
+            stmt = stmts[0]
             cte_names = {cte.alias_or_name.lower() for cte in stmt.find_all(exp.CTE)}
             changed = False
             for tbl in stmt.find_all(exp.Table):
@@ -564,6 +590,15 @@ def _term_in_catalog(term: str, catalog_data: dict[str, Any] | None) -> bool:
     return False
 
 
+def _gate_signature(question: str, catalog_data: dict[str, Any] | None) -> str:
+    """Güvenlik kapısı sonucunu (soru + aktif şema + yetkili şemalar) kapsamına bağlar."""
+    cat = catalog_data or {}
+    schema_name = str(cat.get("schema") or "lab").lower()
+    allowed = sorted(str(s).lower() for s in (cat.get("allowed_schemas") or [schema_name]))
+    raw = f"{knowledge.normalized(question)}|{schema_name}|{','.join(allowed)}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 def inspect_question(
     question: str,
     catalog_data: dict[str, Any] | None = None,
@@ -577,6 +612,7 @@ def inspect_question(
     """Güvenlik kapısını uygular ve belirsizlik denetimini sqldene.soru_anlama.belirsizlik_denetimi'ne devreder."""
     from sqldene.soru_anlama import belirsizlik_denetimi
 
+    sig = _gate_signature(question, catalog_data)
     q_norm = knowledge.normalized(question)
     if not q_norm:
         return {
@@ -586,6 +622,7 @@ def inspect_question(
             "reason": "Lütfen geçerli bir Türkçe soru girin.",
             "clarification_options": [],
             "kaynak": "kural_kapisi",
+            "_gate_sig": sig,
         }
 
     for pattern, msg, catalog_exempt in _SECURITY_PATTERNS:
@@ -599,13 +636,14 @@ def inspect_question(
                 "status": "REJECTED",
                 "route": "STOP_L1_L6",
                 "reason": msg,
+                "_gate_sig": sig,
             }
 
     turlar = list(konusma_turlari or [])
     if has_followup_context and not turlar:
         turlar = [{"original_question": question}]
 
-    return belirsizlik_denetimi.denetle(
+    out = belirsizlik_denetimi.denetle(
         soru=question,
         katalog=catalog_data,
         konusma_turlari=turlar,
@@ -614,6 +652,8 @@ def inspect_question(
         ollama_url=ollama_url or DEFAULT_OLLAMA_URL,
         llm_kullan=use_llm_fallback,
     )
+    out["_gate_sig"] = sig
+    return out
 
 
 def _extract_sql(text: str) -> str:
@@ -717,7 +757,7 @@ def validate(sql: str, catalog_data: dict[str, Any] | None = None) -> dict[str, 
                 "tables": [],
             }
 
-    # Yasaklı fonksiyon kontrolü
+    # Yasaklı fonksiyon ve kontrollü izin politikası (bilinmeyen UDF'leri reddet)
     for func in stmt.find_all(exp.Anonymous, exp.Func):
         candidates = set()
         if getattr(func, "name", None):
@@ -727,6 +767,13 @@ def validate(sql: str, catalog_data: dict[str, Any] | None = None) -> dict[str, 
         hit = candidates & FORBIDDEN_FUNCTIONS
         if hit:
             return {"valid": False, "error": f"İzin verilmeyen SQL fonksiyonu: {sorted(hit)[0]}", "tables": []}
+        for cname in candidates:
+            if cname.startswith(_DANGEROUS_FUNC_PREFIXES):
+                return {"valid": False, "error": f"İzin verilmeyen sistem fonksiyonu: {cname}", "tables": []}
+        if isinstance(func, exp.Anonymous):
+            anon_name = str(func.name or "").lower()
+            if anon_name not in ALLOWED_PG_FUNCTIONS:
+                return {"valid": False, "error": f"Yetkisiz/bilinmeyen SQL fonksiyonu: {anon_name}", "tables": []}
 
     # CTE isimlerini ve çıktı sütunlarını topla
     cte_columns: dict[str, set[str]] = {}
@@ -738,6 +785,13 @@ def validate(sql: str, catalog_data: dict[str, Any] | None = None) -> dict[str, 
     # Tablo ve alias eşleştirmeleri
     used_tables: list[str] = []
     alias_map: dict[str, str] = {}
+    table_raw_map: dict[str, str] = {}
+    for raw_t, tinfo in cat.get("tables", {}).items():
+        t_sc = str(tinfo.get("schema") or schema_name).lower()
+        bare_t = raw_t.lower().split(".", 1)[-1]
+        table_raw_map[raw_t.lower()] = raw_t
+        table_raw_map[bare_t] = raw_t
+        table_raw_map[f"{t_sc}.{bare_t}"] = raw_t
 
     for tbl in stmt.find_all(exp.Table):
         t_schema = (tbl.db or "").lower()
@@ -753,15 +807,19 @@ def validate(sql: str, catalog_data: dict[str, Any] | None = None) -> dict[str, 
         if t_schema and t_schema not in allowed_schemas:
             return {"valid": False, "error": f"İzin verilmeyen şema: {t_schema}", "tables": []}
         eff_schema = t_schema or schema_name
-        if (eff_schema, t_name) not in allowed_tables_fq and t_name not in allowed_tables:
+        if t_schema:
+            if (eff_schema, t_name) not in allowed_tables_fq:
+                return {"valid": False, "error": f"Bilinmeyen veya yetkisiz tablo: {eff_schema}.{t_name}", "tables": []}
+        elif (eff_schema, t_name) not in allowed_tables_fq and t_name not in allowed_tables:
             return {"valid": False, "error": f"Bilinmeyen veya yetkisiz tablo: {eff_schema}.{t_name}", "tables": []}
 
-        fq_key = f"{eff_schema}.{t_name}" if eff_schema != schema_name else t_name
+        fq_full = f"{eff_schema}.{t_name}"
+        fq_key = fq_full if eff_schema != schema_name else t_name
         used_tables.append(fq_key)
         alias = (tbl.alias or t_name).lower()
-        alias_map[alias] = fq_key if fq_key in allowed_tables else t_name
+        alias_map[alias] = fq_full if fq_full in allowed_tables else t_name
 
-    # Nitelikli sütunları denetle (tablo.sütun veya alias.sütun)
+    # Nitelikli sütunları ve hassas sütun politikasını denetle
     for col in stmt.find_all(exp.Column):
         c_name = col.name.lower()
         if c_name == "*":
@@ -775,8 +833,36 @@ def validate(sql: str, catalog_data: dict[str, Any] | None = None) -> dict[str, 
             elif target in allowed_tables:
                 if c_name not in allowed_tables[target]:
                     return {"valid": False, "error": f"Bilinmeyen sütun: {target}.{c_name}", "tables": used_tables}
+                raw_t = table_raw_map.get(target, target)
+                if sensitive_policy.is_sensitive_column(raw_t, c_name, catalog_data=cat):
+                    return {"valid": False, "error": f"Hassas sütuna erişim yasaktır: {target}.{c_name}", "tables": used_tables}
             else:
                 return {"valid": False, "error": f"Bilinmeyen tablo/alias referansı: {q_alias}.{c_name}", "tables": used_tables}
+        else:
+            for ut in used_tables:
+                raw_t = table_raw_map.get(ut, ut)
+                t_cols = (cat.get("tables") or {}).get(raw_t, {}).get("columns", {})
+                if any(k.lower() == c_name for k in t_cols.keys()) and sensitive_policy.is_sensitive_column(raw_t, c_name, catalog_data=cat):
+                    return {"valid": False, "error": f"Hassas sütuna erişim yasaktır: {ut}.{c_name}", "tables": used_tables}
+
+    # Hassas sütun içeren tablolarda SELECT * / SELECT t.* kullanımını engelle (COUNT(*) hariç)
+    for star in stmt.find_all(exp.Star):
+        if isinstance(star.parent, exp.Count):
+            continue
+        star_tbl = ""
+        if isinstance(star.parent, exp.Column) and star.parent.table:
+            star_tbl = alias_map.get(star.parent.table.lower(), star.parent.table.lower())
+        check_tables = [star_tbl] if star_tbl else used_tables
+        for ut in check_tables:
+            raw_t = table_raw_map.get(ut, ut)
+            t_cols = (cat.get("tables") or {}).get(raw_t, {}).get("columns", {})
+            sens_cols = sensitive_policy.table_sensitive_columns(raw_t, t_cols, catalog_data=cat)
+            if sens_cols:
+                return {
+                    "valid": False,
+                    "error": f"Hassas sütun içeren tabloda SELECT * kullanılamaz: {ut} ({', '.join(sens_cols)})",
+                    "tables": used_tables,
+                }
 
     # Nitelendirilmemiş sütunları da denetle (ör. `SELECT total_revenue FROM lab.orders`)
     col_err = _unresolved_column_error(stmt, cat)
@@ -1074,7 +1160,20 @@ def generate_checked(
     """
     cat = catalog_data or live_catalog()
     chosen_model = model or DEFAULT_MODEL
+    expected_sig = _gate_signature(question, cat)
+    gate_valid = False
     if gate_result is not None and gate_result.get("status") == "OK":
+        if "_gate_sig" in gate_result:
+            gate_valid = gate_result["_gate_sig"] == expected_sig
+        elif gate_result.get("route") in {"PROCEED", "OK"}:
+            # Eski biçimli test kapısı sözlüğü yalnızca güvenli soruda kabul edilir
+            q_norm = knowledge.normalized(question)
+            gate_valid = not any(
+                re.search(pat, q_norm) and not (ex and _term_in_catalog(re.search(pat, q_norm).group(0), cat))
+                for pat, _, ex in _SECURITY_PATTERNS
+            )
+
+    if gate_valid and gate_result is not None:
         gate = gate_result
     else:
         gate = inspect_question(
@@ -1523,8 +1622,7 @@ def search_cell_values(
     candidates: list[tuple[str, str]] = []
     for tname, tinfo in tables.items():
         for cname, cinfo in (tinfo.get("columns") or {}).items():
-            low_col = cname.lower()
-            if any(s in low_col for s in _SENSITIVE_COL_TOKENS):
+            if sensitive_policy.is_sensitive_column(tname, cname, catalog_data=catalog_data):
                 continue
             dtype = str(cinfo.get("type", "TEXT")).upper()
             if any(tt in dtype for tt in text_types):
