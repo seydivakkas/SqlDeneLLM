@@ -1,12 +1,39 @@
-"""CB11 — Bağlam bütünlüğü doğrulama modülü."""
+"""Context Builder 2.0 çelişki ve bağlam doğrulama modülü (CB07 & CB11)."""
 
 from __future__ import annotations
 
-from sqldene.context_builder.contracts import ContextBundle
+from typing import TYPE_CHECKING
+
+from sqldene import knowledge
+
+if TYPE_CHECKING:
+    from sqldene.context_builder.builder import ContextBundle
 
 
-def validate_context(bundle: ContextBundle) -> ContextBundle:
-    """Oluşturulan bağlamın şema, prompt ve token bütçesi açısından geçerliliğini denetler."""
+def detect_conflicts(bundle: "ContextBundle") -> "ContextBundle":
+    """CB07 — JOIN yol belirsizliklerini ve MeMo-RAG arası olası kural çelişkilerini tespit eder."""
+    conflicts: list[dict[str, str]] = []
+
+    for amb in bundle.join_plan.get("ambiguities", []):
+        conflicts.append({
+            "type": "join_ambiguity",
+            "detail": f"{amb.get('target')} tablosu için {amb.get('candidate_count')} eşit uzunlukta JOIN yolu bulundu.",
+        })
+
+    if bundle.mode == "E2" and bundle.memo_answer and bundle.business_rules:
+        memo_norm = knowledge.normalized(bundle.memo_answer)
+        if "iptal" in memo_norm and "dahil edilir" in memo_norm and "haric" not in memo_norm:
+            conflicts.append({
+                "type": "rule_mismatch",
+                "detail": "MeMo yanıtı iptal edilen siparişler konusunda katalog kuralıyla çelişebilir.",
+            })
+
+    bundle.conflicts = conflicts
+    return bundle
+
+
+def validate_context(bundle: "ContextBundle") -> "ContextBundle":
+    """CB11 — Oluşturulan bağlamın şema, prompt ve token bütçesi açısından geçerliliğini denetler."""
     issues: list[str] = []
     if not bundle.schema_section:
         issues.append("Şema bölümü boş.")
@@ -21,5 +48,6 @@ def validate_context(bundle: ContextBundle) -> ContextBundle:
         "tables_count": len(bundle.schema_section),
         "rules_count": len(bundle.rules_section),
         "examples_count": len(bundle.examples_section),
+        "value_matches_count": len(bundle.value_matches),
     }
     return bundle

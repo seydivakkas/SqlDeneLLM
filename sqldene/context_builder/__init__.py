@@ -1,5 +1,5 @@
-"""Context Builder 2.0 (CB01–CB12) paketi."""
+"""Context Builder 2.0 paketi — 5 sade modül (builder, formatter, budget, validator, trace)."""
 
-from sqldene.context_builder.builder import build
+from sqldene.context_builder.builder import ContextBundle, ContextConfig, build
 
-__all__ = ["build"]
+__all__ = ["ContextBundle", "ContextConfig", "build"]

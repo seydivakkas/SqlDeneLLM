@@ -9,7 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from benchmark import cases, scenarios_100
-from sqldene import feedback, fk_graph, knowledge, management, profiles, rag, router, rule_linter, runtime, temporal
+from sqldene import datasets, feedback, fk_graph, knowledge, management, profiles, rag, result_intel, router, rule_linter, runtime, temporal
 from sqldene.ingestion import cleaner, discovery, knowledge_factory, loader, mapper, profiler
 from ui import evidence, theme
 
@@ -185,40 +185,125 @@ def overview() -> None:
 
 
 def data_sources() -> None:
-    _page_header("02", "Veri Kaynakları", "Herhangi bir CSV / Excel (.xlsx) / JSON veri setini doğrudan yeni PostgreSQL şemasına aktarın.")
+    _page_header("02", "Veri Kaynakları (F01)", "CSV, Excel (.xlsx), JSON dosyaları veya veri klasörlerinden yeni PostgreSQL şemaları oluşturun.")
 
     with st.container(border=True):
-        st.subheader("📤 Kendi CSV / Excel Dosyalarını PostgreSQL'e Yükle")
-        target_schema = st.text_input("Hedef Yeni Şema Adı", value="ozel_veri", key="upload_schema_name")
-        uploaded = st.file_uploader(
-            "Bir veya daha fazla CSV, Excel (.xlsx) veya JSON dosyası seçin",
-            type=["csv", "tsv", "xlsx", "json"],
-            accept_multiple_files=True,
+        st.subheader("📤 Dosya veya Klasörden Ön İncelemeli PostgreSQL Yükleme")
+        ds_col1, ds_col2 = st.columns(2)
+        target_schema = ds_col1.text_input("Hedef Yeni Şema Adı", value="ozel_veri", key="upload_schema_name")
+        display_name = ds_col2.text_input("Veri Seti Görünen Adı", value="", placeholder="Örn: Hastane Klinik Verileri", key="upload_display_name")
+
+        src_mode = st.radio(
+            "Kaynak Türü",
+            ["Dosya Yükle (CSV / Excel / JSON)", "Yerel Klasör Yükle"],
+            horizontal=True,
+            key="import_source_mode",
         )
-        if uploaded and st.button("PostgreSQL'e Yeni Şema Olarak Aktar →", type="primary"):
-            try:
-                dfs: dict[str, pd.DataFrame] = {}
-                for uf in uploaded:
-                    parsed = loader.parse_uploaded_tables(uf.name, uf.getvalue())
-                    for tname, df in parsed.items():
-                        key_name = tname
-                        idx_dup = 2
-                        while key_name in dfs:
-                            key_name = f"{tname}_{idx_dup}"
-                            idx_dup += 1
-                        dfs[key_name] = df
-                res = loader.load_dataframes_to_postgres(target_schema, dfs, dsn=_active_dsn())
-                st.success(
-                    f"`{res['schema']}` şeması PostgreSQL'de oluşturuldu! "
-                    f"({len(res['tables'])} tablo, {len(res['foreign_keys'])} otomatik FK)"
+        if src_mode == "Dosya Yükle (CSV / Excel / JSON)":
+            uploaded = st.file_uploader(
+                "Bir veya daha fazla CSV, TSV, Excel (.xlsx) veya JSON dosyası seçin",
+                type=["csv", "tsv", "xlsx", "json"],
+                accept_multiple_files=True,
+            )
+            if uploaded and st.button("🔍 Tipleri ve İlişkileri Keşfet (Önizle)", type="primary", key="stage_files_btn"):
+                try:
+                    dfs: dict[str, pd.DataFrame] = {}
+                    for uf in uploaded:
+                        parsed = loader.parse_uploaded_tables(uf.name, uf.getvalue())
+                        for tname, df in parsed.items():
+                            key_name = tname
+                            idx_dup = 2
+                            while key_name in dfs:
+                                key_name = f"{tname}_{idx_dup}"
+                                idx_dup += 1
+                            dfs[key_name] = df
+                    st.session_state.staged_import = {
+                        "schema": loader.sanitize_identifier(target_schema, "ozel_veri"),
+                        "display_name": display_name.strip() or target_schema.strip(),
+                        "tables": dfs,
+                        "detected_fks": loader.detect_foreign_keys(dfs),
+                    }
+                except Exception as exc:
+                    st.error(f"Dosya ayrıştırma hatası: {exc}")
+        else:
+            imp_dir = st.text_input("Yüklenecek Klasör Yolu", placeholder=r"C:\Veriler\Klinik_Verileri", key="import_dir_input")
+            if st.button("🔍 Klasörü Tara ve İlişkileri Keşfet", type="primary", key="stage_dir_btn") and imp_dir.strip():
+                try:
+                    dfs = loader.parse_directory_tables(imp_dir.strip())
+                    st.session_state.staged_import = {
+                        "schema": loader.sanitize_identifier(target_schema, "ozel_veri"),
+                        "display_name": display_name.strip() or target_schema.strip(),
+                        "tables": dfs,
+                        "detected_fks": loader.detect_foreign_keys(dfs),
+                    }
+                except Exception as exc:
+                    st.error(f"Klasör okuma hatası: {exc}")
+
+        staged = st.session_state.get("staged_import")
+        if staged and staged.get("tables"):
+            st.divider()
+            st.markdown(f"**Keşfedilen Tablolar (`{staged['schema']}`)**")
+            tbl_summary = []
+            for tname, df in staged["tables"].items():
+                pk = loader.detect_primary_key(tname, df)
+                col_types = ", ".join(f"{c} ({loader.infer_pg_type(df[c])})" for c in list(df.columns)[:5])
+                if len(df.columns) > 5:
+                    col_types += f" ... (+{len(df.columns) - 5})"
+                tbl_summary.append({
+                    "Tablo": tname,
+                    "Satır": len(df),
+                    "Sütun": len(df.columns),
+                    "PK Adayı": pk or "—",
+                    "Örnek Tipler": col_types,
+                })
+            st.dataframe(pd.DataFrame(tbl_summary), width="stretch", hide_index=True)
+
+            det_fks = staged.get("detected_fks", [])
+            approved_fks: list[dict[str, str]] = []
+            if det_fks:
+                st.markdown("**Olası Tablo İlişkileri (Kullanıcı Onayı)**")
+                fk_df = pd.DataFrame([
+                    {
+                        "Onayla": True,
+                        "Kaynak": f"{fk['from_table']}.{fk['from_column']}",
+                        "Hedef": f"{fk['to_table']}.{fk['to_column']}",
+                    }
+                    for fk in det_fks
+                ])
+                edited_fks = st.data_editor(
+                    fk_df,
+                    disabled=["Kaynak", "Hedef"],
+                    width="stretch",
+                    hide_index=True,
+                    key="staged_fk_editor",
                 )
-                st.session_state.pending_schema = res["schema"]
-                st.session_state.pending_sql = None
-                st.session_state.pending_ctx = None
-                st.session_state.question = f"{res['schema']} şemasındaki kayıt özetini göster."
-                _go("12 · Türkçe Sorgu Laboratuvarı")
-            except Exception as exc:
-                st.error(f"Yükleme hatası: {exc}")
+                for row, raw_fk in zip(edited_fks.to_dict("records"), det_fks):
+                    if row.get("Onayla"):
+                        approved_fks.append(raw_fk)
+            else:
+                st.caption("Otomatik FK ilişkisi tespit edilmedi; tablolar bağımsız olarak yüklenecek.")
+
+            if st.button("✅ Onaylı Tablo ve İlişkileri PostgreSQL'e Yükle →", type="primary", key="commit_staged_pg"):
+                try:
+                    res = loader.load_dataframes_to_postgres(
+                        staged["schema"],
+                        staged["tables"],
+                        dsn=_active_dsn(),
+                        approved_fks=approved_fks,
+                    )
+                    datasets.register_dataset(res["schema"], display_name=staged.get("display_name", res["schema"]))
+                    st.session_state.pop("staged_import", None)
+                    st.success(
+                        f"`{res['schema']}` şeması PostgreSQL'de oluşturuldu! "
+                        f"({len(res['tables'])} tablo, {len(res['foreign_keys'])} onaylı FK)"
+                    )
+                    st.session_state.pending_schema = res["schema"]
+                    st.session_state.pending_sql = None
+                    st.session_state.pending_ctx = None
+                    st.session_state.question = f"{res['schema']} şemasındaki kayıt özetini göster."
+                    _go("12 · Türkçe Sorgu Laboratuvarı")
+                except Exception as exc:
+                    st.error(f"PostgreSQL yükleme hatası: {exc}")
 
     with st.container(border=True):
         st.subheader("🧪 Hazır Örnek İK Veri Seti Üret ve PostgreSQL'e Yükle (`hr_demo`)")
@@ -480,6 +565,83 @@ def postgres_hub() -> None:
     else:
         st.warning("Canlı PostgreSQL bağlantısı kapalı.")
 
+    st.divider()
+    with st.expander("🗂️ Veri Seti Yöneticisi (F02) ve Veri Setleri Arası İlişkiler", expanded=False):
+        ds_items = datasets.list_datasets(dsn=dsn)
+        st.dataframe(
+            pd.DataFrame([
+                {
+                    "Şema": d["schema"],
+                    "Görünen Ad": d["display_name"],
+                    "Açıklama": d["description"],
+                    "Profil": "Hazır" if d["profile_ready"] else "Yok",
+                    "MeMo": "Hazır" if d["memo_ready"] else "RAG Yolu",
+                }
+                for d in ds_items
+            ]),
+            width="stretch",
+            hide_index=True,
+        )
+
+        m_c1, m_c2 = st.columns(2)
+        with m_c1:
+            with st.form("ds_meta_form"):
+                st.markdown(f"**`{active_schema}` Üst Bilgisini Güncelle**")
+                cur_meta = next((d for d in ds_items if d["schema"] == active_schema), {})
+                new_dname = st.text_input("Görünen Ad", value=cur_meta.get("display_name", active_schema))
+                new_ddesc = st.text_input("Açıklama", value=cur_meta.get("description", ""))
+                if st.form_submit_button("Bilgileri Kaydet"):
+                    datasets.register_dataset(active_schema, display_name=new_dname, description=new_ddesc)
+                    st.success("Veri seti bilgileri kaydedildi.")
+                    st.rerun()
+        with m_c2:
+            st.markdown("**Veri Seti İşlemleri**")
+            if st.button("🔄 Şemayı Yeniden Keşfet", key="rediscover_schema_btn", width="stretch"):
+                fresh = runtime.live_catalog(dsn=dsn, schema=active_schema)
+                if active_schema != "lab":
+                    profiles.ensure_profile_from_catalog(active_schema, fresh)
+                st.success(f"`{active_schema}` yeniden keşfedildi: {len(fresh.get('tables', {}))} tablo.")
+            if active_schema != "lab":
+                drop_pg = st.checkbox("PostgreSQL şemasını da kalıcı sil (DROP SCHEMA)", value=False, key="drop_pg_chk")
+                if st.button(f"🗑️ `{active_schema}` Veri Setini Sil", key="del_ds_btn", width="stretch"):
+                    d_res = datasets.delete_dataset(active_schema, drop_pg_schema=drop_pg, dsn=dsn)
+                    if d_res.get("deleted"):
+                        st.session_state.pending_schema = "lab"
+                        st.success(f"`{active_schema}` silindi.")
+                        st.rerun()
+
+        st.markdown("**Veri Setleri Arası Açık İlişkiler**")
+        xrefs = datasets.list_cross_dataset_relations()
+        if xrefs:
+            for xr in xrefs:
+                xc1, xc2 = st.columns([5, 1])
+                xc1.markdown(
+                    f"`{xr['id']}` · `{xr['from_schema']}.{xr['from_table']}.{xr['from_column']}` → "
+                    f"`{xr['to_schema']}.{xr['to_table']}.{xr['to_column']}`"
+                    + (f" ({xr['note']})" if xr.get("note") else "")
+                )
+                if xc2.button("Sil", key=f"del_xr_{xr['id']}"):
+                    datasets.delete_cross_dataset_relation(xr["id"])
+                    st.rerun()
+        else:
+            st.caption("Henüz veri setleri arası tanımlı ilişki yok.")
+
+        with st.form("add_xref_form"):
+            schemas_avail = [d["schema"] for d in ds_items] or [active_schema]
+            x1, x2, x3 = st.columns(3)
+            f_sc = x1.selectbox("Kaynak Şema", schemas_avail, key="xr_f_sc")
+            f_tb = x2.text_input("Kaynak Tablo", placeholder="employees")
+            f_cl = x3.text_input("Kaynak Sütun", placeholder="city")
+            y1, y2, y3 = st.columns(3)
+            t_sc = y1.selectbox("Hedef Şema", schemas_avail, key="xr_t_sc")
+            t_tb = y2.text_input("Hedef Tablo", placeholder="customers")
+            t_cl = y3.text_input("Hedef Sütun", placeholder="city")
+            x_note = st.text_input("Açıklama (Opsiyonel)", placeholder="Şehir bazlı çapraz analiz ilişkisi")
+            if st.form_submit_button("İlişkiyi Tanımla") and f_tb.strip() and f_cl.strip() and t_tb.strip() and t_cl.strip():
+                datasets.add_cross_dataset_relation(f_sc, f_tb, f_cl, t_sc, t_tb, t_cl, note=x_note)
+                st.success("Veri setleri arası ilişki kaydedildi.")
+                st.rerun()
+
 
 def knowledge_factory_page() -> None:
     active_schema = st.session_state.get("active_schema", "lab")
@@ -506,6 +668,25 @@ def knowledge_factory_page() -> None:
         ])
 
         with p_tab1:
+            t_rows = [
+                {"Tablo": t, "Açıklama": desc}
+                for t, desc in prof.get("table_descriptions", {}).items()
+            ]
+            if t_rows:
+                st.markdown("**Tablo Açıklamaları**")
+                ed_t_df = st.data_editor(
+                    pd.DataFrame(t_rows),
+                    disabled=["Tablo"],
+                    width="stretch",
+                    hide_index=True,
+                    key=f"kf_tdesc_editor_{active_schema}",
+                )
+                if st.button("💾 Tablo Açıklamalarını Kaydet", key=f"kf_save_tdesc_{active_schema}"):
+                    upd_t = profiles.update_table_descriptions(active_schema, ed_t_df.to_dict("records"))
+                    st.success(f"{upd_t['updated']} tablo açıklaması güncellendi.")
+                    st.rerun()
+
+            st.markdown("**Sütun Açıklamaları**")
             rows = [
                 {"Tablo": t, "Sütun": c, "Açıklama": desc}
                 for t, cols in prof.get("column_descriptions", {}).items()
@@ -520,7 +701,7 @@ def knowledge_factory_page() -> None:
                     key=f"kf_desc_editor_{active_schema}",
                 )
                 d_c1, d_c2 = st.columns(2)
-                if d_c1.button("💾 Açıklamaları Kaydet", type="primary", key=f"kf_save_desc_{active_schema}", width="stretch"):
+                if d_c1.button("💾 Sütun Açıklamalarını Kaydet", type="primary", key=f"kf_save_desc_{active_schema}", width="stretch"):
                     upd = profiles.update_column_descriptions(active_schema, edited_df.to_dict("records"))
                     st.success(f"{upd['updated']} sütun açıklaması güncellendi.")
                     st.rerun()
@@ -669,10 +850,17 @@ def rag_center() -> None:
             st.session_state.rag_question = sq
             st.rerun()
 
-    ctx = rag.retrieve(q, live_schema=active_cat, mode="E1")
+    val_matches = runtime.search_cell_values(q, active_cat, dsn=_active_dsn())
+    ctx = rag.retrieve(q, live_schema=active_cat, mode="E1", value_matches=val_matches)
     st.info(f"Şema: `{active_schema}` | RAG vektör motoru: `{ctx.get('rag_backend')}` | Seçilen tablolar: {', '.join(ctx['selected_tables'])}")
 
-    t1, t2, t3, t4 = st.tabs(["RAG-01 Schema Linking", "RAG-02 Hybrid Retrieval", "RAG-03 FK Graph", "RAG-04 Few-Shot"])
+    t1, t2, t3, t4, t5 = st.tabs([
+        "RAG-01 Schema Linking",
+        "RAG-02 Hybrid Retrieval",
+        "RAG-03 FK Graph",
+        "RAG-04 Few-Shot",
+        f"Hücre Değerleri ({len(val_matches)})",
+    ])
     with t1:
         st.dataframe(pd.DataFrame(ctx["schema_links"]), width="stretch", hide_index=True)
     with t2:
@@ -698,18 +886,31 @@ def rag_center() -> None:
             origin = "Otomatik Şema Few-Shot" if ex.get("auto_generated") else "Kullanıcı Onaylı / Havuz"
             with st.expander(f"{ex['id']} · [{origin}] · {ex['question']}"):
                 st.code(ex["sql"], language="sql")
+    with t5:
+        if val_matches:
+            st.dataframe(pd.DataFrame(val_matches), width="stretch", hide_index=True)
+        else:
+            st.caption("Soru içinde veritabanı metin hücreleriyle doğrudan eşleşen özel değer bulunmadı (salt okunur ve yetki kontrollü arama).")
 
 
 def memo_and_cb2() -> None:
     active_schema = st.session_state.get("active_schema", "lab")
     active_cat = runtime.live_catalog(dsn=_active_dsn(), schema=active_schema)
-    _page_header("11", "MeMo (L4) ve Context Builder 2.0 (L5)", "Kurumsal bellek yönetimi ve CB01–CB12 bağlam oluşturma izi.")
-    status = management.memory_status()
+    _page_header("11", "MeMo (L4) ve Context Builder 2.0 (L5)", f"Aktif Şema: `{active_schema}` · Dinamik bellek yönetimi ve 5 modüllü Context Builder 2.0.")
+    status = management.memory_status(schema_name=active_schema)
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Temel Model (HF)", "Hazır" if status["base_model_ready"] else "Yok")
-    c2.metric("MeMo Adapter", "Hazır" if status["adapter_ready"] else "Eğitilmedi")
-    c3.metric("Reflection QA", "Hazır" if status["reflection_train_ready"] else "Üretilmedi")
+    c2.metric("MeMo Adapter", "Hazır" if status["adapter_ready"] else "Yok (İsteğe Bağlı)")
+    c3.metric("Aktif Çalışma Yolu", status.get("fallback_mode", "RAG + Aktif LLM"))
     c4.metric("QA Doğruluk", f"{status['qa_accuracy'] * 100:.1f}%" if status["qa_accuracy"] is not None else "—")
+
+    with st.expander("📘 MeMo Eğitimi İçin Neler Gereklidir? (İsteğe Bağlı Katman)", expanded=not status["adapter_ready"]):
+        st.markdown(
+            "MeMo kurumsal bellek eğitimi **zorunlu değildir**. Eğitilmiş bir adapter bulunmadığında sistem otomatik olarak "
+            "**RAG (Schema Linking + E5 + FK Graph + Few-Shot) + Seçili LLM** yolunu kullanır.\n\n"
+            f"`{active_schema}` şeması için MeMo LoRA eğitimi yapmak isterseniz gerekenler:"
+        )
+        st.dataframe(pd.DataFrame(status.get("requirements_checklist", [])), width="stretch", hide_index=True)
 
     b1, b2 = st.columns(2)
     with b1:
@@ -722,7 +923,7 @@ def memo_and_cb2() -> None:
             res = management.run_memory("train", device=device, epochs=3)
             st.success("Eğitim tamamlandı.") if res["ok"] else st.warning(res["stderr"] or res["stdout"])
 
-    st.subheader(f"Context Builder 2.0 (CB01–CB12) Canlı Önizleme · `{active_schema}`")
+    st.subheader(f"Context Builder 2.0 (5 Modül: builder, formatter, budget, validator, trace) · `{active_schema}`")
     ctx = rag.retrieve(st.session_state.rag_question, live_schema=active_cat, mode="E1")
     st.write("Token Bütçesi:", ctx["token_report"])
     st.dataframe(pd.DataFrame(ctx["cb_trace"]), width="stretch", hide_index=True)
@@ -1144,6 +1345,7 @@ def query_lab() -> None:
         else:
             services = runtime.check_services(dsn=_active_dsn())
             if services["ollama"]:
+                val_matches = runtime.search_cell_values(q, active_cat, dsn=_active_dsn()) if services["postgres"] else []
                 with st.spinner(f"`{active_model}` `{active_schema}` şeması için SQL üretiyor..."):
                     gen = runtime.generate_checked(
                         q,
@@ -1152,6 +1354,7 @@ def query_lab() -> None:
                         model=active_model,
                         auto_repair=False,
                         router_override=router_choice,
+                        value_matches=val_matches,
                     )
                 st.session_state.pending_gate = gen
                 st.session_state.pending_sql = gen.get("sql")
@@ -1239,7 +1442,16 @@ def query_lab() -> None:
 
         if val["valid"]:
             st.success(f"SQLGlot Güvenlik ve Şema Doğrulaması: GEÇTİ (`{active_schema}` · Salt okunur SELECT)")
-            if st.button("Onayla ve Çalıştır →", type="primary"):
+            explain_res = runtime.explain_cost_check(edited_sql, dsn=_active_dsn())
+            if explain_res.get("checked"):
+                if explain_res["ok"]:
+                    st.caption(
+                        f"🛡️ **EXPLAIN Maliyet Denetimi:** Geçti · Plan: `{explain_res['node_type']}` · "
+                        f"Tahmini Maliyet: `{explain_res['total_cost']}` · Tahmini Satır: `{explain_res['plan_rows']}`"
+                    )
+                else:
+                    st.error(f"⛔ EXPLAIN Maliyet Kapısı: {explain_res['warning']}")
+            if st.button("Onayla ve Çalıştır →", type="primary", disabled=not explain_res.get("ok", True)):
                 res = runtime.execute(
                     edited_sql,
                     dsn=_active_dsn(),
@@ -1249,6 +1461,7 @@ def query_lab() -> None:
                 st.session_state.last_result = res
                 st.session_state.last_sql = edited_sql
                 st.session_state.last_question = st.session_state.question
+                st.session_state.last_schema = active_schema
                 _push_history(st.session_state.question, mode_code, edited_sql, res["status"], res["row_count"])
                 st.success(f"Sorgu çalıştırıldı ({res['source']}) — {res['row_count']} satır döndü.")
         else:
@@ -1323,7 +1536,19 @@ def query_lab() -> None:
         res = st.session_state.last_result
         st.subheader(f"Sorgu Sonucu ({res['source']})")
         if res["rows"]:
-            st.dataframe(pd.DataFrame(res["rows"], columns=res["columns"]), width="stretch", hide_index=True)
+            res_df = pd.DataFrame(res["rows"], columns=res["columns"])
+            intel = result_intel.analyze_results(st.session_state.question, res_df, st.session_state.last_sql or "", schema_name=active_schema)
+            if intel.get("summary_lines"):
+                with st.container(border=True):
+                    st.markdown("**📊 Veriye Dayalı Türkçe Özet**")
+                    for line in intel["summary_lines"]:
+                        st.markdown(f"- {line}")
+                    for warn in intel.get("warnings", []):
+                        st.warning(warn)
+            fig = result_intel.build_plotly_figure(res_df, chart_type="auto")
+            if fig is not None:
+                st.plotly_chart(fig, width="stretch")
+            st.dataframe(res_df, width="stretch", hide_index=True)
         else:
             st.info("Sorgu geçerli ancak eşleşen kayıt bulunamadı (NO_DATA).")
 
@@ -1418,39 +1643,80 @@ def query_flow() -> None:
 
 
 def analysis_reports() -> None:
-    _page_header("14", "Analiz ve Raporlar (L8–L9)", "Sonuç tablosu, grafik, Türkçe rapor ve CSV/SQL dışa aktarma.")
+    _page_header("14", "Analiz ve Raporlar (F08 · Result Intelligence)", "Dinamik tablo, Plotly grafik, veriye dayalı Türkçe yorum ve CSV / PDF / SQL dışa aktarma.")
     res = st.session_state.last_result
     if not res:
         st.info("Henüz çalıştırılmış bir sorgu sonucu yok. '12 · Türkçe Sorgu Laboratuvarı' üzerinden bir sorguyu onaylayıp çalıştırın.")
         return
 
+    schema_name = st.session_state.get("last_schema") or st.session_state.get("active_schema", "lab")
     df = pd.DataFrame(res["rows"], columns=res["columns"])
     st.subheader(st.session_state.last_question or "Sorgu Sonucu")
-    st.caption(f"Veri kaynağı: {res['source']} · Satır sayısı: {res['row_count']}")
+    st.caption(f"Şema: `{schema_name}` · Veri kaynağı: {res['source']} · Satır sayısı: {res['row_count']}")
 
-    if len(df.columns) >= 2 and len(df) > 1:
-        chart_df = df.set_index(df.columns[0])
-        if st.session_state.last_chart == "line":
-            st.line_chart(chart_df[df.columns[1]])
-        else:
-            st.bar_chart(chart_df[df.columns[1]])
-    elif len(df) == 1 and len(df.columns) == 1:
-        st.metric(df.columns[0], f"{df.iloc[0, 0]}")
+    intel = result_intel.analyze_results(
+        st.session_state.last_question or "",
+        df,
+        st.session_state.last_sql or "",
+        schema_name=schema_name,
+    )
+
+    if intel.get("kpis"):
+        k_cols = st.columns(len(intel["kpis"]))
+        for kc, kpi in zip(k_cols, intel["kpis"]):
+            kc.metric(kpi["label"], kpi["value"])
+
+    with st.container(border=True):
+        st.markdown("**🧠 Veriye Dayalı Türkçe Yorum**")
+        for line in intel.get("summary_lines", []):
+            st.markdown(f"- {line}")
+        for warn in intel.get("warnings", []):
+            st.warning(warn)
+
+    chart_opts = ["auto", "bar", "line", "pie", "scatter", "table"]
+    chart_labels = {
+        "auto": f"Otomatik ({intel['recommended_chart'].upper()})",
+        "bar": "Çubuk (Bar)",
+        "line": "Çizgi (Trend)",
+        "pie": "Pasta (Pie)",
+        "scatter": "Dağılım (Scatter)",
+        "table": "Yalnızca Tablo",
+    }
+    picked_chart = st.selectbox("Grafik Türü", chart_opts, format_func=lambda x: chart_labels[x], key="report_chart_type")
+    fig = result_intel.build_plotly_figure(df, chart_type=picked_chart, title=st.session_state.last_question or "")
+    if fig is not None:
+        st.plotly_chart(fig, width="stretch")
 
     st.dataframe(df, width="stretch", hide_index=True)
 
-    c1, c2 = st.columns(2)
+    c1, c2, c3 = st.columns(3)
     c1.download_button(
-        "CSV İndir",
+        "📥 CSV İndir",
         data=df.to_csv(index=False).encode("utf-8-sig"),
         file_name="trsql_sonuc.csv",
         mime="text/csv",
+        width="stretch",
+    )
+    pdf_bytes = result_intel.export_pdf_report(
+        st.session_state.last_question or "Sorgu Sonucu",
+        df,
+        st.session_state.last_sql or "",
+        intel,
+        schema_name=schema_name,
     )
     c2.download_button(
-        "SQL İndir",
+        "📄 PDF Rapor İndir",
+        data=pdf_bytes,
+        file_name="trsql_rapor.pdf",
+        mime="application/pdf",
+        width="stretch",
+    )
+    c3.download_button(
+        "🧾 SQL İndir",
         data=(st.session_state.last_sql or "").encode("utf-8"),
         file_name="trsql_sorgu.sql",
         mime="text/plain",
+        width="stretch",
     )
 
 

@@ -281,6 +281,23 @@ def ensure_profile_from_catalog(schema_name: str, catalog_data: dict[str, Any]) 
     return prof
 
 
+def update_table_descriptions(schema_name: str, rows: list[dict[str, str]]) -> dict[str, Any]:
+    """Özel şema profilindeki tablo açıklamalarını toplu günceller."""
+    prof = load_profile(schema_name)
+    t_descs = prof.setdefault("table_descriptions", {})
+    updated = 0
+    for row in rows:
+        tname = str(row.get("Tablo") or row.get("table") or "").strip()
+        desc = str(row.get("Açıklama") if "Açıklama" in row else row.get("description", "")).strip()
+        if not tname:
+            continue
+        if t_descs.get(tname) != desc:
+            t_descs[tname] = desc
+            updated += 1
+    save_profile(schema_name, prof)
+    return {"updated": updated}
+
+
 def update_column_descriptions(schema_name: str, rows: list[dict[str, str]]) -> dict[str, Any]:
     """Özel şema profilindeki sütun açıklamalarını toplu günceller."""
     prof = load_profile(schema_name)

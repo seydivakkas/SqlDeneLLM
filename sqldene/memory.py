@@ -152,15 +152,21 @@ def recall(
     adapter_dir: str | Path | None = None,
     device: str = "cpu",
     max_new_tokens: int = 96,
+    schema_name: str = "lab",
 ) -> dict[str, Any]:
-    """Kullanıcı sorusuna MeMo adapter üzerinden kurumsal bilgi yanıtı üretir."""
-    a_dir = Path(adapter_dir) if adapter_dir is not None else DEFAULT_ADAPTER_DIR
+    """Kullanıcı sorusuna şemaya özel MeMo adapter üzerinden kurumsal bilgi yanıtı üretir; yoksa RAG yoluna bırakır."""
+    if adapter_dir is not None:
+        a_dir = Path(adapter_dir)
+    else:
+        safe = "".join(ch for ch in (schema_name or "lab").lower() if ch.isalnum() or ch == "_") or "lab"
+        scoped = ROOT_DIR / "models" / "memo-adapters" / safe
+        a_dir = scoped if (scoped.exists() or safe != "lab") else DEFAULT_ADAPTER_DIR
     b_dir = Path(base_model_dir) if base_model_dir is not None else DEFAULT_BASE_MODEL_DIR
     if not a_dir.exists() or not b_dir.exists():
         return {
             "available": False,
             "answer": "",
-            "reason": "MeMo temel modeli veya eğitilmiş adapter yerel diskte bulunamadı.",
+            "reason": "MeMo temel modeli veya şemaya özel adapter bulunamadı; RAG + Aktif LLM yolu çalışıyor.",
         }
 
     import torch

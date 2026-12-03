@@ -638,12 +638,14 @@ def generate(
     ollama_url: str | None = None,
     model: str | None = None,
     router_override: str = "auto",
+    value_matches: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """RAG bağlamını, Hibrit Mod Yönlendiricisini ve gerekiyorsa MeMo yanıtını hazırlayıp SQL üretir."""
     cat = catalog_data or live_catalog()
+    schema_name = cat.get("schema", "lab")
     resolved_memo = memo_answer
     if mode == "E2" and resolved_memo is None:
-        m_res = memory.recall(question)
+        m_res = memory.recall(question, schema_name=schema_name)
         resolved_memo = m_res.get("answer") or None
 
     ctx = rag.retrieve(
@@ -652,6 +654,7 @@ def generate(
         hybrid=hybrid,
         mode=mode,
         memo_answer=resolved_memo,
+        value_matches=value_matches,
     )
     route_decision = router.route_query(
         question,
@@ -688,6 +691,7 @@ def generate_checked(
     ollama_url: str | None = None,
     model: str | None = None,
     router_override: str = "auto",
+    value_matches: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Sorgu güvenlik/belirsizlik kapısını, SQL üretimini, SQLGlot ve iş kuralı denetimini yönetir."""
     gate = inspect_question(question)
@@ -709,6 +713,7 @@ def generate_checked(
             ollama_url=ollama_url,
             model=chosen_model,
             router_override=router_override,
+            value_matches=value_matches,
         )
     except ModelUnavailableError as exc:
         return {
@@ -1032,3 +1037,127 @@ def execute(
         if allow_demo:
             return execute_demo_sqlite(sql)
         raise DatabaseUnavailableError(f"PostgreSQL çalıştırma hatası: {exc}") from exc
+
+
+_SENSITIVE_COL_TOKENS = {
+    "password", "parola", "sifre", "secret", "token", "tckn",
+    "ssn", "iban", "kimlik", "credit_card", "card_no",
+}
+_SEARCH_STOPWORDS = {
+    "ve", "ile", "icin", "gore", "olan", "kac", "nedir", "goster",
+    "listele", "toplam", "ortalama", "en", "cok", "ilk", "son",
+    "gecen", "ay", "yil", "var", "yok", "kim", "hangileri", "neler",
+    "sirada", "azalan", "artan", "nedir", "kadar", "tane", "adet",
+}
+
+
+def search_cell_values(
+    question: str,
+    catalog_data: dict[str, Any],
+    dsn: str | None = None,
+    max_hits: int = 6,
+) -> list[dict[str, Any]]:
+    """Aktif şemanın izinli metin sütunlarında salt okunur ve yetki kontrollü hücre değeri araması yapar."""
+    schema_name = str(catalog_data.get("schema", "lab") or "lab").strip()
+    tables = catalog_data.get("tables") or {}
+    if not tables or not question.strip():
+        return []
+
+    raw_tokens = [t for t in knowledge.normalized(question).split() if len(t) >= 3 and t not in _SEARCH_STOPWORDS and not t.isdigit()]
+    tokens = list(dict.fromkeys(raw_tokens))[:5]
+    if not tokens:
+        return []
+
+    text_types = ("TEXT", "VARCHAR", "CHAR", "CHARACTER")
+    candidates: list[tuple[str, str]] = []
+    for tname, tinfo in tables.items():
+        for cname, cinfo in (tinfo.get("columns") or {}).items():
+            low_col = cname.lower()
+            if any(s in low_col for s in _SENSITIVE_COL_TOKENS):
+                continue
+            dtype = str(cinfo.get("type", "TEXT")).upper()
+            if any(tt in dtype for tt in text_types):
+                candidates.append((tname, cname))
+
+    if not candidates:
+        return []
+
+    hits: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    try:
+        import psycopg
+        from psycopg import sql as psql
+
+        with psycopg.connect(dsn or DEFAULT_DSN, connect_timeout=2) as conn:
+            conn.read_only = True
+            with conn.cursor() as cur:
+                cur.execute("SET LOCAL statement_timeout = '2000ms';")
+                for tname, cname in candidates[:12]:
+                    for tok in tokens:
+                        if len(hits) >= max_hits:
+                            return hits
+                        stmt = psql.SQL(
+                            "SELECT DISTINCT {col} FROM {sc}.{tbl} "
+                            "WHERE {col} IS NOT NULL AND {col}::text ILIKE %s LIMIT 2"
+                        ).format(
+                            col=psql.Identifier(cname),
+                            sc=psql.Identifier(schema_name),
+                            tbl=psql.Identifier(tname),
+                        )
+                        try:
+                            cur.execute(stmt, (f"%{tok}%",))
+                            for (val,) in cur.fetchall():
+                                val_s = str(val).strip()
+                                key = (tname, cname, val_s)
+                                if val_s and key not in seen:
+                                    seen.add(key)
+                                    hits.append({
+                                        "table": tname,
+                                        "column": cname,
+                                        "value": val_s,
+                                        "matched_token": tok,
+                                    })
+                        except Exception:
+                            continue
+    except Exception:
+        return []
+    return hits[:max_hits]
+
+
+def explain_cost_check(
+    sql: str,
+    dsn: str | None = None,
+    max_cost: float = 100000.0,
+) -> dict[str, Any]:
+    """Çalıştırma öncesinde PostgreSQL EXPLAIN (FORMAT JSON) ile tahmini maliyet ve plan denetimi yapar."""
+    try:
+        import psycopg
+
+        with psycopg.connect(dsn or DEFAULT_DSN, connect_timeout=2) as conn:
+            conn.read_only = True
+            with conn.cursor() as cur:
+                cur.execute("SET LOCAL statement_timeout = '3000ms';")
+                cur.execute(f"EXPLAIN (FORMAT JSON) {sql}")
+                raw = cur.fetchone()[0]
+                plan_root = raw[0]["Plan"] if isinstance(raw, list) and raw else {}
+                total_cost = float(plan_root.get("Total Cost", 0.0))
+                plan_rows = int(plan_root.get("Plan Rows", 0))
+                node_type = str(plan_root.get("Node Type", "Plan"))
+                ok = total_cost <= max_cost
+                return {
+                    "checked": True,
+                    "ok": ok,
+                    "total_cost": round(total_cost, 2),
+                    "plan_rows": plan_rows,
+                    "node_type": node_type,
+                    "warning": None if ok else f"Tahmini sorgu maliyeti ({total_cost:.1f}) üst sınırı ({max_cost:.0f}) aşıyor.",
+                }
+    except Exception as exc:
+        return {
+            "checked": False,
+            "ok": True,
+            "total_cost": None,
+            "plan_rows": None,
+            "node_type": None,
+            "error": str(exc),
+        }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import streamlit as st
 
-from sqldene import runtime
+from sqldene import datasets, runtime
 from sqldene.ingestion import loader
 from ui import pages, theme
 
@@ -50,13 +50,20 @@ def main() -> None:
                 st.rerun()
 
         active_dsn = st.session_state.get("active_dsn", "").strip() or None
-        schemas = loader.list_user_schemas(dsn=active_dsn)
+        ds_list = datasets.list_datasets(dsn=active_dsn)
+        schemas = [d["schema"] for d in ds_list] or loader.list_user_schemas(dsn=active_dsn)
+        ds_labels = {d["schema"]: d["display_name"] for d in ds_list}
         if st.session_state.active_schema not in schemas:
             if active_dsn:
                 st.session_state.active_schema = schemas[0]
             else:
                 schemas = [st.session_state.active_schema] + schemas
-        st.selectbox("Aktif PostgreSQL Şeması", schemas, key="active_schema")
+        st.selectbox(
+            "Aktif Veri Seti / Şema",
+            schemas,
+            format_func=lambda s: ds_labels.get(s, s),
+            key="active_schema",
+        )
 
         models = runtime.list_ollama_models()
         if st.session_state.active_model not in models:

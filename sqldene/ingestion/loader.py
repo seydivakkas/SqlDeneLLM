@@ -420,8 +420,9 @@ def load_dataframes_to_postgres(
     schema_name: str,
     tables: dict[str, pd.DataFrame],
     dsn: str | None = None,
+    approved_fks: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Verilen DataFrame sözlüğünü yeni/hedef PostgreSQL şemasına tablo ve FK olarak yükler."""
+    """Verilen DataFrame sözlüğünü yeni/hedef PostgreSQL şemasına tablo ve onaylı FK olarak yükler."""
     import psycopg
     from psycopg import sql as psql
 
@@ -431,7 +432,7 @@ def load_dataframes_to_postgres(
     if not tables:
         raise ValueError("Yüklenecek en az bir tablo gerekir.")
 
-    fks = detect_foreign_keys(tables)
+    fks = list(approved_fks) if approved_fks is not None else detect_foreign_keys(tables)
     summary_tables: list[dict[str, Any]] = []
 
     with psycopg.connect(dsn or DEFAULT_ADMIN_DSN, connect_timeout=5) as conn:
@@ -526,6 +527,13 @@ def load_dataframes_to_postgres(
                 )
         conn.commit()
 
+    try:
+        from sqldene import datasets
+
+        datasets.register_dataset(safe_schema)
+    except Exception:
+        pass
+
     return {
         "schema": safe_schema,
         "tables": summary_tables,
@@ -533,12 +541,8 @@ def load_dataframes_to_postgres(
     }
 
 
-def load_directory_to_postgres(
-    directory: str | Path,
-    schema_name: str,
-    dsn: str | None = None,
-) -> dict[str, Any]:
-    """Yerel bir klasördeki tüm CSV/TSV/XLSX/JSON dosyalarını okur ve yeni PostgreSQL şemasına yükler."""
+def parse_directory_tables(directory: str | Path) -> dict[str, pd.DataFrame]:
+    """Yerel bir klasördeki tüm CSV/TSV/XLSX/JSON dosyalarını DataFrame sözlüğüne ayrıştırır."""
     root = Path(directory)
     if not root.exists() or not root.is_dir():
         raise FileNotFoundError(f"Klasör bulunamadı: {root}")
@@ -556,7 +560,23 @@ def load_directory_to_postgres(
 
     if not dfs:
         raise ValueError(f"Klasörde yüklenecek CSV/TSV/XLSX/JSON dosyası bulunamadı: {root}")
-    return load_dataframes_to_postgres(schema_name=schema_name, tables=dfs, dsn=dsn)
+    return dfs
+
+
+def load_directory_to_postgres(
+    directory: str | Path,
+    schema_name: str,
+    dsn: str | None = None,
+    approved_fks: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Yerel bir klasördeki tüm CSV/TSV/XLSX/JSON dosyalarını okur ve yeni PostgreSQL şemasına yükler."""
+    dfs = parse_directory_tables(directory)
+    return load_dataframes_to_postgres(
+        schema_name=schema_name,
+        tables=dfs,
+        dsn=dsn,
+        approved_fks=approved_fks,
+    )
 
 
 def sync_demo_fixture_to_postgres(dsn: str | None = None) -> dict[str, int]:

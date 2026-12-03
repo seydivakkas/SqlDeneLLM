@@ -200,8 +200,9 @@ class Hybrid:
                 self._model = None
                 self.backend = "trigram_demo"
 
-    def _cached(self, text: str, is_query: bool = False) -> Any:
-        key = f"{'q' if is_query else 'd'}:{text}"
+    def _cached(self, text: str, is_query: bool = False, namespace: str = "") -> Any:
+        ns = namespace or "default"
+        key = f"{ns}:{'q' if is_query else 'd'}:{text}"
         if key in self._cache:
             self._hits += 1
             return self._cache[key]
@@ -214,7 +215,13 @@ class Hybrid:
         self._cache[key] = vec
         return vec
 
-    def scores(self, query: str, docs: list[dict[str, Any]], rrf_k: int = 60) -> list[dict[str, Any]]:
+    def scores(
+        self,
+        query: str,
+        docs: list[dict[str, Any]],
+        rrf_k: int = 60,
+        namespace: str = "",
+    ) -> list[dict[str, Any]]:
         """Her belge için BM25, vektör benzerliği ve RRF füzyon skorunu hesaplar."""
         if not docs:
             return []
@@ -222,9 +229,9 @@ class Hybrid:
         d_toks = [tokens(d.get("search_text", d.get("text", ""))) for d in docs]
         lex_scores = bm25(q_toks, d_toks)
 
-        q_vec = self._cached(query, is_query=True)
+        q_vec = self._cached(query, is_query=True, namespace=namespace)
         vec_scores = [
-            cosine(q_vec, self._cached(d.get("search_text", d.get("text", "")), is_query=False))
+            cosine(q_vec, self._cached(d.get("search_text", d.get("text", "")), is_query=False, namespace=namespace))
             for d in docs
         ]
 
@@ -245,9 +252,15 @@ class Hybrid:
             })
         return sorted(scored, key=lambda x: (-x["rrf"], -x["bm25"], -x["vector"]))
 
-    def rank(self, query: str, docs: list[dict[str, Any]], top_k: int = 5) -> list[dict[str, Any]]:
+    def rank(
+        self,
+        query: str,
+        docs: list[dict[str, Any]],
+        top_k: int = 5,
+        namespace: str = "",
+    ) -> list[dict[str, Any]]:
         """Belgeleri RRF skoruna göre sıralar ve en iyi top_k kaydı döndürür."""
-        return self.scores(query, docs)[:top_k]
+        return self.scores(query, docs, namespace=namespace)[:top_k]
 
     def cache_info(self) -> dict[str, Any]:
         """Önbellek kullanım istatistiklerini döndürür."""
@@ -312,6 +325,7 @@ def retrieve(
     hybrid: Hybrid | None = None,
     mode: str = "E1",
     memo_answer: str | None = None,
+    value_matches: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """7 adımlı dinamik RAG sürecini (RAG-01..RAG-04) çalıştırır ve Context Builder 2.0 üzerinden bağlam üretir."""
     from sqldene import context
@@ -321,11 +335,15 @@ def retrieve(
     is_custom = bool(cat.get("is_custom_schema") or schema_name != "lab")
     engine = hybrid if hybrid is not None else get_hybrid()
     known_tables = set(cat.get("tables", {}).keys())
+    v_matches = list(value_matches or [])
 
     # 1. RAG-01: Her şema için dinamik kavram eşleme (ek kırpma + EN/TR sözlük + örnek değerler)
     syn_items = knowledge.dynamic_synonyms_for_catalog(cat, extra_synonyms=cat.get("synonyms"))
     links = knowledge.query_links(question, items=syn_items)
     expanded_q = knowledge.expand_query(question, items=syn_items)
+    if v_matches:
+        val_terms = ", ".join(f"{m['table']}.{m['column']}={m['value']}" for m in v_matches[:4])
+        expanded_q = f"{expanded_q} | Hücre değerleri: {val_terms}"
     temporal_hints = temporal.resolve_temporal(question)
 
     seed_tables: list[str] = []
@@ -333,6 +351,9 @@ def retrieve(
         for t in _table_from_target(lnk["target"], known_tables):
             if t not in seed_tables:
                 seed_tables.append(t)
+    for vm in v_matches:
+        if vm.get("table") in known_tables and vm["table"] not in seed_tables:
+            seed_tables.append(vm["table"])
 
     q_norm = knowledge.normalized(question)
     q_stems = {knowledge.stem_tr(tok) for tok in q_norm.split() if tok}
@@ -361,7 +382,7 @@ def retrieve(
                 "description": cinfo.get("description", ""),
                 "search_text": f"{tname} {cname} {role_hint} {tinfo.get('description', '')} {cinfo.get('description', '')} {sem_tags} {sample_str}",
             })
-    ranked_cols = engine.rank(expanded_q, col_docs, top_k=top_k_cols)
+    ranked_cols = engine.rank(expanded_q, col_docs, top_k=top_k_cols, namespace=schema_name)
 
     # 3. Dinamik Şema Budama: Yalnızca soruyla en ilişkili tabloları seç
     selected_tables = list(seed_tables)
@@ -383,7 +404,7 @@ def retrieve(
         }
         for r in cat.get("business_rules", [])
     ]
-    selected_rules = engine.rank(expanded_q, rule_docs, top_k=top_k_rules) if rule_docs else []
+    selected_rules = engine.rank(expanded_q, rule_docs, top_k=top_k_rules, namespace=schema_name) if rule_docs else []
 
     # 6. RAG-04: En fazla 3 ilgili SQL örneğini seç (özel şemada profil + otomatik few-shot'lar)
     source_shots = (
@@ -399,7 +420,7 @@ def retrieve(
         for fs in source_shots
         if knowledge.normalized(fs.get("question", "")) != q_norm
     ]
-    selected_shots = engine.rank(expanded_q, shot_docs, top_k=top_k_shots) if shot_docs else []
+    selected_shots = engine.rank(expanded_q, shot_docs, top_k=top_k_shots, namespace=schema_name) if shot_docs else []
 
     # 7. Bilgileri context.py (Context Builder 2.0) aracılığıyla bağlam haline getir
     ctx = context.build_context(
@@ -413,6 +434,7 @@ def retrieve(
         few_shot_examples=selected_shots,
         schema_links=links,
         temporal_hints=temporal_hints,
+        value_matches=v_matches,
         mode=mode,
         memo_answer=memo_answer,
     )

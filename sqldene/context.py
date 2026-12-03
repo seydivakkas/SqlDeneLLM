@@ -1,4 +1,4 @@
-"""Mevcut Context Builder köprüsü — eski çağrıları Context Builder 2.0 paketine yönlendirir."""
+"""Mevcut Context Builder köprüsü — çağrıları 5 modüllü Context Builder 2.0 paketine yönlendirir."""
 
 from __future__ import annotations
 
@@ -18,10 +18,11 @@ def build_context(
     few_shot_examples: list[dict[str, Any]],
     schema_links: list[dict[str, str]] | None = None,
     temporal_hints: list[dict[str, Any]] | None = None,
+    value_matches: list[dict[str, Any]] | None = None,
     mode: str = "E1",
     memo_answer: str | None = None,
 ) -> dict[str, Any]:
-    """Yedi+ bilgi grubunu birleştirir ve Context Builder 2.0 çıktısını döndürür."""
+    """Toplanan bağlam bileşenlerini Context Builder 2.0 üzerinden birleştirir."""
     bundle = builder.build(
         question=question,
         catalog_data=catalog_data,
@@ -33,6 +34,7 @@ def build_context(
         few_shot_examples=few_shot_examples,
         schema_links=schema_links,
         temporal_hints=temporal_hints,
+        value_matches=value_matches,
         mode=mode,
         memo_answer=memo_answer,
     )
@@ -51,6 +53,7 @@ def build_context(
         "few_shot_examples": bundle.examples_section,
         "schema_links": bundle.schema_links,
         "temporal_hints": bundle.temporal_hints,
+        "value_matches": bundle.value_matches,
         "conflicts": bundle.conflicts,
         "token_report": bundle.token_report,
         "system_prompt": bundle.system_prompt,
