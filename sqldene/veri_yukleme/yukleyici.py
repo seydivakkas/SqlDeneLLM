@@ -304,6 +304,22 @@ def detect_primary_key(table_name: str, df: pd.DataFrame) -> str | None:
     return None
 
 
+def _fk_column_lists(fk: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Tekil veya bileşik FK tanımından kaynak ve hedef sütun listelerini çıkarır."""
+    raw_from = fk.get("from_columns")
+    if isinstance(raw_from, (list, tuple)):
+        from_cols = [str(c).strip() for c in raw_from if str(c).strip()]
+    else:
+        from_cols = [c.strip() for c in str(fk.get("from_column") or "").split(",") if c.strip()]
+
+    raw_to = fk.get("to_columns")
+    if isinstance(raw_to, (list, tuple)):
+        to_cols = [str(c).strip() for c in raw_to if str(c).strip()]
+    else:
+        to_cols = [c.strip() for c in str(fk.get("to_column") or "").split(",") if c.strip()]
+    return from_cols, to_cols
+
+
 def _resolve_pk_override(
     pk_overrides: dict[str, Any] | None,
     table_name: str,
@@ -663,10 +679,15 @@ def load_dataframes_to_postgres(
                     "primary_key": pk_cols[0] if len(pk_cols) == 1 else (pk_cols if pk_cols else None),
                 })
 
-            # Tespit edilen Foreign Key kısıtlarını ekle
+            # Tespit edilen Foreign Key kısıtlarını ekle (tekil ve bileşik FK destekli)
             applied_fks = []
             for fk in fks:
-                cname = sanitize_identifier(f"fk_{fk['from_table']}_{fk['from_column']}")
+                from_cols, to_cols = _fk_column_lists(fk)
+                if not from_cols or len(from_cols) != len(to_cols):
+                    continue
+                cname = sanitize_identifier(f"fk_{fk['from_table']}_{'_'.join(from_cols)}")
+                from_idents = psql.SQL(", ").join(psql.Identifier(c) for c in from_cols)
+                to_idents = psql.SQL(", ").join(psql.Identifier(c) for c in to_cols)
                 try:
                     cur.execute(
                         psql.SQL(
@@ -675,10 +696,10 @@ def load_dataframes_to_postgres(
                             psql.Identifier(safe_schema),
                             psql.Identifier(fk["from_table"]),
                             psql.Identifier(cname),
-                            psql.Identifier(fk["from_column"]),
+                            from_idents,
                             psql.Identifier(safe_schema),
                             psql.Identifier(fk["to_table"]),
-                            psql.Identifier(fk["to_column"]),
+                            to_idents,
                         )
                     )
                     applied_fks.append(fk)

@@ -42,10 +42,16 @@ def load_profile(schema_name: str) -> dict[str, Any]:
 
 
 def save_profile(schema_name: str, profile: dict[str, Any]) -> Path:
-    """Şema bilgi profilini diske UTF-8 JSON olarak kaydeder."""
+    """Şema bilgi profilini diske UTF-8 JSON olarak kaydeder ve RAG önbelleğini yeniler."""
     path = _profile_path(schema_name)
     profile["schema"] = schema_name
     path.write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        from sqldene import rag_motoru
+
+        rag_motoru.invalidate_schema_cache(schema_name)
+    except Exception:
+        pass
     return path
 
 

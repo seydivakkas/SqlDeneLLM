@@ -39,9 +39,9 @@ def catalog(live: dict[str, Any] | None = None) -> dict[str, Any]:
             "tables": tables,
             "foreign_keys": effective_fks,
             "synonyms": prof.get("synonyms", []),
-            "business_rules": live.get("business_rules") or prof.get("business_rules", []),
+            "business_rules": prof.get("business_rules") or live.get("business_rules", []),
             "few_shots": prof.get("few_shots", []),
-            "kpis": live.get("kpis") if live.get("kpis") is not None else prof.get("kpis", []),
+            "kpis": prof.get("kpis") or live.get("kpis", []),
             "is_custom_schema": True,
             "is_live": live.get("is_live", True),
         }
@@ -296,6 +296,22 @@ class Hybrid:
         self._cache.clear()
         self._hits = 0
         self._misses = 0
+
+    def clear_namespace(self, namespace: str) -> int:
+        """Belirli bir şema/ad alanı için önbellekteki vektörleri temizler."""
+        ns = namespace or "default"
+        prefix = f"{ns}:"
+        keys = [k for k in self._cache if k.startswith(prefix)]
+        for k in keys:
+            del self._cache[k]
+        return len(keys)
+
+
+def invalidate_schema_cache(schema_name: str) -> int:
+    """Paylaşımlı Hybrid önbelleğindeki ilgili şema girişlerini anında temizler."""
+    if _SHARED_HYBRID is None:
+        return 0
+    return _SHARED_HYBRID.clear_namespace(schema_name)
 
 
 def graph_expand(selected_tables: list[str], fks: list[dict[str, str]]) -> dict[str, Any]:

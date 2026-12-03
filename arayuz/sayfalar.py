@@ -755,34 +755,42 @@ def table_relations() -> None:
 
         table_names = list(staged["tables"].keys())
         if len(table_names) >= 2:
-            with st.expander("➕ Manuel FK İlişkisi Ekle", expanded=False):
+            with st.expander("➕ Manuel FK İlişkisi Ekle (Tekil veya Çok Sütunlu)", expanded=False):
                 mc1, mc2, mc3, mc4 = st.columns(4)
                 from_tbl = mc1.selectbox("Kaynak Tablo", table_names, key="manual_fk_from_tbl")
-                from_col = mc2.selectbox(
-                    "Kaynak Sütun",
+                from_cols_sel = mc2.multiselect(
+                    "Kaynak Sütun(lar)",
                     list(staged["tables"][from_tbl].columns),
-                    key="manual_fk_from_col",
+                    key="manual_fk_from_cols",
                 )
                 to_tbl_opts = [t for t in table_names if t != from_tbl] or table_names
                 to_tbl = mc3.selectbox("Hedef Tablo", to_tbl_opts, key="manual_fk_to_tbl")
-                to_col = mc4.selectbox(
-                    "Hedef Sütun",
+                to_cols_sel = mc4.multiselect(
+                    "Hedef Sütun(lar)",
                     list(staged["tables"][to_tbl].columns),
-                    key="manual_fk_to_col",
+                    key="manual_fk_to_cols",
                 )
                 if st.button("FK Ekle", key="add_manual_fk_btn"):
-                    new_fk = {
-                        "from_table": from_tbl,
-                        "from_column": from_col,
-                        "to_table": to_tbl,
-                        "to_column": to_col,
-                    }
-                    new_key = (from_tbl, from_col, to_tbl, to_col)
-                    base_list = list(edited_approved)
-                    if all((f["from_table"], f["from_column"], f["to_table"], f["to_column"]) != new_key for f in base_list):
-                        base_list.append(new_fk)
-                    staged["approved_fks"] = base_list
-                    st.rerun()
+                    if not from_cols_sel or not to_cols_sel:
+                        st.warning("En az bir kaynak ve bir hedef sütun seçin.")
+                    elif len(from_cols_sel) != len(to_cols_sel):
+                        st.warning("Bileşik FK için seçilen kaynak ve hedef sütun sayıları eşit olmalıdır.")
+                    else:
+                        new_fk: dict[str, Any] = {
+                            "from_table": from_tbl,
+                            "from_column": ", ".join(from_cols_sel),
+                            "to_table": to_tbl,
+                            "to_column": ", ".join(to_cols_sel),
+                        }
+                        if len(from_cols_sel) > 1:
+                            new_fk["from_columns"] = list(from_cols_sel)
+                            new_fk["to_columns"] = list(to_cols_sel)
+                        new_key = (from_tbl, new_fk["from_column"], to_tbl, new_fk["to_column"])
+                        base_list = list(edited_approved)
+                        if all((f["from_table"], f["from_column"], f["to_table"], f["to_column"]) != new_key for f in base_list):
+                            base_list.append(new_fk)
+                        staged["approved_fks"] = base_list
+                        st.rerun()
 
         rb1, rb2 = st.columns(2)
         with rb1:
@@ -1182,6 +1190,33 @@ def knowledge_factory_page() -> None:
                         if kb2.button("🗑️ Sil", key=f"del_kpi_{active_schema}_{kid}", width="stretch"):
                             profiles.delete_profile_kpi(active_schema, kid)
                             st.rerun()
+
+        with st.expander("🔍 Canlı RAG-01/02/04 Doğrulama (Yeniden Başlatma Gerektirmez)", expanded=False):
+            st.caption(
+                "Bu profilde yaptığınız tüm sözlük, kavram, iş kuralı ve few-shot değişiklikleri "
+                "yeniden başlatmaya gerek kalmadan RAG motoru tarafından anında kullanılır."
+            )
+            test_q = st.text_input(
+                "Test Sorusu",
+                placeholder="Örn: Eklediğiniz kavram veya iş kuralını tetikleyen bir Türkçe soru yazın",
+                key=f"kf_live_rag_q_{active_schema}",
+            )
+            if st.button("RAG'da Anında Test Et", key=f"kf_live_rag_btn_{active_schema}") and test_q.strip():
+                rag_res = rag.retrieve(test_q.strip(), live_schema=cat)
+                rc1, rc2 = st.columns(2)
+                with rc1:
+                    st.markdown("**RAG-01 Eşleşen Kavramlar**")
+                    st.json(rag_res.get("schema_links", []))
+                    st.markdown("**Seçilen İş Kuralları**")
+                    st.json(rag_res.get("business_rules", []))
+                with rc2:
+                    st.markdown("**RAG-02 En İlgili Sütunlar**")
+                    st.json([
+                        {"table": c.get("table"), "column": c.get("column"), "desc": c.get("description")}
+                        for c in rag_res.get("relevant_columns", [])[:5]
+                    ])
+                    st.markdown("**RAG-04 Seçilen Few-Shot Örnekleri**")
+                    st.json(rag_res.get("few_shot_examples", []))
         return
 
     st.info(

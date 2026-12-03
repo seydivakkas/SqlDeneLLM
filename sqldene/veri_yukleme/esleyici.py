@@ -325,28 +325,38 @@ def validate_integrity(
             })
 
     if approved_fks is not None:
-        fks = [
-            fk for fk in approved_fks
-            if fk.get("from_table") in dfs
-            and fk.get("to_table") in dfs
-            and fk.get("from_column") in dfs[fk["from_table"]].columns
-            and fk.get("to_column") in dfs[fk["to_table"]].columns
-        ]
+        fks = []
+        for fk in approved_fks:
+            ft = fk.get("from_table")
+            tt = fk.get("to_table")
+            if ft not in dfs or tt not in dfs:
+                continue
+            from_cols, to_cols = loader._fk_column_lists(fk)
+            if (
+                from_cols
+                and len(from_cols) == len(to_cols)
+                and all(c in dfs[ft].columns for c in from_cols)
+                and all(c in dfs[tt].columns for c in to_cols)
+            ):
+                fks.append(fk)
     else:
         fks = loader.detect_foreign_keys(dfs, verify_subset=False, pk_overrides=pk_overrides)
     fk_results: list[dict[str, Any]] = []
     for fk in fks:
-        ft, fc = fk["from_table"], fk["from_column"]
-        tt, tc = fk["to_table"], fk["to_column"]
-        child_s = dfs[ft][fc].dropna()
-        parent_set = set(dfs[tt][tc].dropna().tolist())
-        matched = int(child_s.isin(parent_set).sum())
-        total = int(len(child_s))
+        ft = fk["from_table"]
+        tt = fk["to_table"]
+        from_cols, to_cols = loader._fk_column_lists(fk)
+        child_df = dfs[ft][from_cols].dropna()
+        parent_tuples = set(dfs[tt][to_cols].dropna().itertuples(index=False, name=None))
+        matched = sum(1 for row in child_df.itertuples(index=False, name=None) if row in parent_tuples)
+        total = int(len(child_df))
         fk_results.append({
             "from_table": ft,
-            "from_column": fc,
+            "from_column": ", ".join(from_cols),
+            "from_columns": from_cols,
             "to_table": tt,
-            "to_column": tc,
+            "to_column": ", ".join(to_cols),
+            "to_columns": to_cols,
             "matched": matched,
             "total": total,
             "ratio": f"{matched}/{total}",
