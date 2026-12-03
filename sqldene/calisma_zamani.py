@@ -158,6 +158,10 @@ class ModelUnavailableError(RuntimeError):
     """Yerel Ollama / Qwen3.5-2B servisine erişilemediğinde fırlatılır."""
 
 
+class ContextValidationError(RuntimeError):
+    """CB11 bağlam doğrulaması başarısız olduğunda fırlatılır; model çağrılmaz."""
+
+
 class DatabaseUnavailableError(RuntimeError):
     """Yerel PostgreSQL veritabanına erişilemediğinde fırlatılır."""
 
@@ -678,18 +682,19 @@ def ask_model(
     url = (base_url or DEFAULT_OLLAMA_URL).rstrip("/") + "/api/generate"
     use_think = bool(think) and ("hati-glint" not in model.lower())
 
-    def _call(with_think: bool, predict_limit: int) -> str:
+    def _call(with_think: bool, predict_limit: int, include_think_field: bool = True) -> str:
         payload: dict[str, Any] = {
             "model": model,
             "prompt": prompt,
             "stream": False,
-            "think": with_think,
             "options": {
                 "temperature": 0,
                 "num_ctx": num_ctx,
                 "num_predict": predict_limit,
             },
         }
+        if include_think_field:
+            payload["think"] = with_think
         if system_prompt:
             payload["system"] = system_prompt
 
@@ -705,7 +710,13 @@ def ask_model(
             return _extract_sql(body.get("response", ""))
 
     try:
-        out = _call(use_think, max(num_predict, 2048) if use_think else num_predict)
+        try:
+            out = _call(use_think, max(num_predict, 2048) if use_think else num_predict)
+        except urllib.error.HTTPError as http_exc:
+            if http_exc.code == 400:
+                out = _call(False, num_predict, include_think_field=False)
+            else:
+                raise
         if not out and use_think:
             out = _call(False, 512)
         return out
@@ -1112,6 +1123,10 @@ def generate(
         value_matches=value_matches,
         conversation_history=conversation_history,
     )
+    ctx_val = ctx.get("validation") or {"valid": True}
+    if not ctx_val.get("valid", True):
+        issues = "; ".join(str(i) for i in (ctx_val.get("issues") or [])) or "CB11 bağlam doğrulaması başarısız."
+        raise ContextValidationError(issues)
     route_decision = router.route_query(
         question,
         selected_tables=ctx.get("selected_tables", []),
@@ -1205,6 +1220,12 @@ def generate_checked(
             value_matches=value_matches,
             conversation_history=conversation_history,
         )
+    except ContextValidationError as exc:
+        return {
+            "status": "CONTEXT_INVALID",
+            "route": "STOP_CB11",
+            "reason": str(exc),
+        }
     except ModelUnavailableError as exc:
         return {
             "status": "MODEL_UNAVAILABLE",
@@ -1277,16 +1298,43 @@ def repair_sql(
     (temperature=0) yeniden ürettiği için ilk deneme hep aynı hatalı SQL'i veriyordu ve
     kullanıcının düzenlediği SQL ile gerçek hata mesajı hiç kullanılmıyordu.
     """
+    err_low = str(error or "").lower()
+    if any(
+        tok in err_low
+        for tok in (
+            "salt okunur", "izin verilmeyen sql", "sistem tablosuna", "yetkisiz",
+            "hassas sütun", "hassas sutun", "güvenlik", "guvenlik",
+            "bağlantı hatası", "baglanti hatasi", "erişilemiyor", "erisilemiyor", "timeout",
+        )
+    ):
+        return {
+            "status": "REJECTED" if "bağlantı" not in err_low and "erişilemiyor" not in err_low and "timeout" not in err_low else "DATABASE_UNAVAILABLE",
+            "route": "STOP_L6",
+            "sql": bad_sql,
+            "error": error,
+            "attempts": 0,
+        }
+
     cat = catalog_data or live_catalog()
     chosen_model = model or DEFAULT_MODEL
     context = ctx or rag.retrieve(question, live_schema=cat, mode=mode)
+    ctx_val = context.get("validation") or {"valid": True}
+    if not ctx_val.get("valid", True):
+        return {
+            "status": "CONTEXT_INVALID",
+            "route": "STOP_CB11",
+            "sql": bad_sql,
+            "error": "; ".join(str(i) for i in (ctx_val.get("issues") or [])) or "CB11 bağlam doğrulaması başarısız.",
+            "attempts": 0,
+        }
     schema_name = cat.get("schema", "lab")
     custom_rules = cat.get("business_rules", []) if schema_name != "lab" else None
 
     sql = bad_sql
     last_error = error
     attempts = 0
-    while attempts < max_attempts:
+    effective_attempts = min(max(0, int(max_attempts)), 2)
+    while attempts < effective_attempts:
         attempts += 1
         repair_prompt = (
             f"{context['prompt']}\n\n"

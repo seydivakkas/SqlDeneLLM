@@ -49,17 +49,9 @@ def fit_budget(bundle: "ContextBundle", cfg: "ContextConfig") -> "ContextBundle"
         return estimate_tokens(payload) + 120
 
     trimmed_parts: list[str] = []
-    while _current_tokens() > cfg.input_budget_tokens and len(bundle.examples_section) > 1:
+    while _current_tokens() > cfg.input_budget_tokens and len(bundle.examples_section) > 0:
         bundle.examples_section.pop()
         trimmed_parts.append("examples")
-
-    while _current_tokens() > cfg.input_budget_tokens and len(bundle.rules_section) > 1:
-        bundle.rules_section.pop()
-        trimmed_parts.append("rules")
-
-    while _current_tokens() > cfg.input_budget_tokens and len(bundle.value_matches) > 2:
-        bundle.value_matches.pop()
-        trimmed_parts.append("value_matches")
 
     if _current_tokens() > cfg.input_budget_tokens:
         for tinfo in bundle.schema_section.values():
@@ -68,11 +60,17 @@ def fit_budget(bundle: "ContextBundle", cfg: "ContextConfig") -> "ContextBundle"
                     cinfo["samples"] = cinfo["samples"][:1]
         trimmed_parts.append("samples")
 
+    while _current_tokens() > cfg.input_budget_tokens and len(bundle.value_matches) > 0:
+        bundle.value_matches.pop()
+        trimmed_parts.append("value_matches")
+
     est = _current_tokens()
     bundle.token_report = {
         "estimated_input_tokens": est,
         "input_budget_tokens": cfg.input_budget_tokens,
         "max_new_tokens": cfg.max_new_tokens,
+        "total_required_tokens": est + cfg.max_new_tokens,
+        "model_context_limit": 8192,
         "within_budget": est <= cfg.input_budget_tokens,
         "trimmed": list(dict.fromkeys(trimmed_parts)),
     }
