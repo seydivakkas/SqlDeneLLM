@@ -169,6 +169,10 @@ def make_turn_record(
     preview_info: dict[str, Any],
     datasets: list[str] | None = None,
     kpis: list[str] | None = None,
+    connection_id: str = "",
+    status: str = "CEVAPLANDI",
+    approval_status: str = "onaylandi",
+    demo_reference: bool = False,
 ) -> dict[str, Any]:
     """Başarılı bir sorgu sonrası konuşma turu özetini (ham sonuç satırı olmadan) oluşturur."""
     return {
@@ -182,12 +186,74 @@ def make_turn_record(
         "date_ranges": list(preview_info.get("date_ranges", [])),
         "group_by": list(preview_info.get("group_by", [])),
         "order_by": list(preview_info.get("order_by", [])),
+        "connection_id": str(connection_id or ""),
+        "status": str(status or "CEVAPLANDI"),
+        "approval_status": str(approval_status or "onaylandi"),
+        "demo_reference": bool(demo_reference),
     }
 
 
-def append_turn(turns: list[dict[str, Any]], new_turn: dict[str, Any]) -> list[dict[str, Any]]:
-    """En fazla son 3 başarılı konuşma turunu saklar."""
-    updated = list(turns) + [new_turn]
+_INVALID_TURN_STATUSES = {
+    "REDDEDILDI", "REJECTED", "DEMO_REFERANSI", "DEMO_REFERENCE",
+    "CALISTIRMA_HATASI", "EXECUTION_ERROR", "DOGRULAMA_BASARISIZ",
+    "VALIDATION_FAILED", "IPTAL_EDILDI", "CANCELLED",
+    "VERITABANINA_ERISILEMIYOR", "DATABASE_UNAVAILABLE",
+}
+
+
+def turn_gecerli_mi(turn: dict[str, Any]) -> bool:
+    """Başarısız, reddedilmiş, demo veya onaylanmamış turların belleğe girmesini engeller."""
+    if not turn or not str(turn.get("sql") or "").strip():
+        return False
+    if turn.get("demo_reference"):
+        return False
+    st = str(turn.get("status") or turn.get("turkce_durum") or "CEVAPLANDI").strip().upper()
+    if st in _INVALID_TURN_STATUSES:
+        return False
+    app = str(turn.get("approval_status") or "onaylandi").strip().lower()
+    if app in {"reddedildi", "iptal", "bekliyor", "demo_referansi"}:
+        return False
+    return True
+
+
+def reset_context_if_changed(
+    turns: list[dict[str, Any]],
+    *,
+    active_schema: str | None = None,
+    connection_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Veri seti, şema veya bağlantı değiştiğinde önceki konuşma bağlamını sıfırlar."""
+    if not turns:
+        return []
+    last = turns[-1]
+    if active_schema:
+        last_ds = [str(d).lower() for d in (last.get("datasets") or [])]
+        if last_ds and active_schema.lower() not in last_ds:
+            return []
+    if connection_id and last.get("connection_id") and last.get("connection_id") != connection_id:
+        return []
+    return list(turns)[-MAX_TURNS:]
+
+
+def append_turn(
+    turns: list[dict[str, Any]],
+    new_turn: dict[str, Any],
+    *,
+    active_schema: str | None = None,
+    connection_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Yalnızca geçerli ve aynı şema/bağlantıya ait son 3 başarılı konuşma turunu saklar."""
+    base = reset_context_if_changed(turns, active_schema=active_schema, connection_id=connection_id)
+    if not turn_gecerli_mi(new_turn):
+        return base[-MAX_TURNS:]
+    if base:
+        last_ds = [str(d).lower() for d in (base[-1].get("datasets") or [])]
+        new_ds = [str(d).lower() for d in (new_turn.get("datasets") or [])]
+        if last_ds and new_ds and not (set(last_ds) & set(new_ds)):
+            base = []
+        elif base[-1].get("connection_id") and new_turn.get("connection_id") and base[-1]["connection_id"] != new_turn["connection_id"]:
+            base = []
+    updated = list(base) + [new_turn]
     return updated[-MAX_TURNS:]
 
 

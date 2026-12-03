@@ -182,32 +182,34 @@ def incele(
             "secenekler": gercek_secenekler(kat, "varlik"),
         }
 
-    # 2. Bilinen kısa belirsiz kalıplar (geriye dönük tam uyum + dinamik seçenekler)
-    bilinen_belirsiz = {
-        "en iyi musteri kim": ("metrik", "En iyi ölçütü belirsiz: ciro mu, brüt kâr mı, sipariş adedi mi?"),
-        "satislari goster": ("varlik", "Dönem, detay kayıt mı yoksa özet toplam mı istendiği belirsiz."),
-        "bana son donem performansini goster": ("zaman", "Son dönemin tarih aralığı ve performans ölçütü belirsiz."),
-        "istanbul ile karsilastir": ("karsilastirma", "Karşılaştırılacak diğer şehir ve ölçüt belirtilmemiş."),
-        "ortalama ne kadar": ("metrik", "Hangi ölçütün ortalamasının istendiği belirsiz."),
-        "en cok satan hangisi": ("varlik", "Hangi varlık ve ölçüt (adet / tutar) üzerinden sıralama yapılacağı belirsiz."),
-        "gecen mali donem cirosu": ("zaman", "Kurum için mali yıl başlangıç tarihi tanımlı değil."),
-        "karlilik oranini goster": ("metrik", "Kârlılık oranı için kullanılacak hesaplama ölçütü belirsiz."),
-    }
-    if soru_norm in bilinen_belirsiz:
-        kat_adi, neden = bilinen_belirsiz[soru_norm]
-        return {
-            "karar": "AMBIGUOUS",
-            "kategori": kat_adi,
-            "neden": neden,
-            "secenekler": gercek_secenekler(kat, kat_adi),
-        }
-
     eslesen_tablolar, deger_sayisi = _eslesen_varliklar(soru_norm, ozet, hucre_eslesmeleri)
     rag_tablolar, rag_metrik_var, rag_deger_sayisi = _rag01_eslesmeleri(soru, kat, ozet)
     for t in rag_tablolar:
         if t not in eslesen_tablolar:
             eslesen_tablolar.append(t)
     deger_sayisi = max(deger_sayisi, rag_deger_sayisi)
+
+    # 2. Genel varlık/kapsam belirsizliği (çok kısa genel eylem sorusunda somut tablo/varlık adı yoksa)
+    if (
+        not turlar
+        and len(kelimeler) <= 3
+        and any(w in kelimeler for w in ("goster", "listele", "ver", "getir"))
+        and not any(
+            knowledge.normalized(t.replace("_", " ")) in soru_norm
+            or knowledge.stem_tr(t) in kelimeler
+            for t in ozet["tablolar"]
+        )
+        and not any(
+            w in {"urun", "urunler", "urunleri", "siparis", "siparisler", "siparisleri", "musteri", "musteriler", "musterileri"}
+            for w in kelimeler
+        )
+    ):
+        return {
+            "karar": "AMBIGUOUS",
+            "kategori": "varlik",
+            "neden": "Hangi tablo veya kapsam (özet toplam / detay kayıt) istendiği net değil.",
+            "secenekler": gercek_secenekler(kat, "varlik"),
+        }
 
     # 3. Karşılaştırma belirsizliği (tek varlık/değerle "karşılaştır")
     if any(k in soru_norm for k in ("karsilastir", "kiyasla", "farki nedir")) and deger_sayisi < 2 and len(eslesen_tablolar) < 2:
@@ -218,13 +220,13 @@ def incele(
             "secenekler": gercek_secenekler(kat, "karsilastirma"),
         }
 
-    # 4. Zaman belirsizliği (belirsiz dönem + tarih sütunu var + somut tarih yok)
+    # 4. Zaman belirsizliği (belirsiz dönem + somut tarih yok)
     somut_zaman = bool(
         re.search(r"\b20\d{2}\b", soru_norm)
         or any(z in soru_norm for z in ("gecen ay", "bu ay", "bu yil", "gecen yil", "son 3 ay", "son 6 ay", "son 7 gun", "bugun", "dun"))
     )
     belirsiz_zaman = any(z in soru_norm for z in ("son donem", "mali donem", "son zamanlarda", "gecen donem"))
-    if ozet["tarih_sutunlari"] and belirsiz_zaman and not somut_zaman:
+    if (ozet["tarih_sutunlari"] or not ozet["tablolar"]) and belirsiz_zaman and not somut_zaman:
         return {
             "karar": "AMBIGUOUS",
             "kategori": "zaman",
@@ -232,9 +234,8 @@ def incele(
             "secenekler": gercek_secenekler(kat, "zaman"),
         }
 
-    # 5. Metrik / sıralama belirsizliği (sayısal sütun, KPI veya sayım ifadesi yoksa)
+    # 5. Metrik / sıralama belirsizliği (somut sayısal sütun veya KPI adı yoksa; tek başına "ortalama"/"toplam" ölçüt değildir)
     metrik_terimleri = set(ozet["tum_sutunlar"]) | {
-        "sayisi", "sayisini", "adedi", "adedini", "kac", "toplam", "ortalama",
         "ciro", "cirosu", "maas", "maasi", "tutar", "tutari", "fiyat", "maliyet",
         "kar", "kari", "adet", "miktar", "puan", "not", "ucret", "butce", "gun",
     }
@@ -242,11 +243,15 @@ def incele(
         metrik_terimleri.add(knowledge.normalized(kpi.get("name", "")))
         for es in kpi.get("synonyms", []):
             metrik_terimleri.add(knowledge.normalized(es))
-    metrik_var = rag_metrik_var or any(m and m in soru_norm for m in metrik_terimleri)
+    metrik_var = rag_metrik_var or any(
+        m and re.search(rf"\b{re.escape(m)}\b", soru_norm)
+        for m in metrik_terimleri
+    )
 
     belirsiz_metrik_kaliplari = (
-        r"\b(en iyi|en kotu|en basarili|en yuksek|en dusuk|performans|performansi|karlilik)\b",
-        r"^(ortalama|toplam)\s+(ne kadar|nedir)\b",
+        r"\b(en iyi|en kotu|en basarili|en yuksek|en dusuk|performans\w*|karlilik\w*)\b",
+        r"\b(ortalama|toplam)\s+(ne kadar|nedir)\b",
+        r"\ben\s+(?:cok|az)\s+\w+\s+(?:hangisi|kim|ne)\b",
     )
     if not turlar and not metrik_var and any(re.search(p, soru_norm) for p in belirsiz_metrik_kaliplari):
         return {
@@ -293,4 +298,60 @@ def incele(
         "kategori": "",
         "neden": "",
         "secenekler": [],
+    }
+
+
+def niyet_analizi(
+    soru: str,
+    katalog: dict[str, Any] | None = None,
+    konusma_turlari: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Türkçe sorunun varlık, ölçüm, filtre, tarih, sıralama, gruplama, ilk-N, karşılaştırma ve takip bileşenlerini çıkarır."""
+    from sqldene import zaman_cozumleyici as temporal
+
+    soru_norm = knowledge.normalized(soru)
+    kat = katalog or {"schema": "lab", "tables": {}, "foreign_keys": [], "kpis": [], "business_rules": []}
+    ozet = _katalog_ozeti_cikar(kat)
+    eslesen_tablolar, _ = _eslesen_varliklar(soru_norm, ozet, None)
+    rag_tablolar, _, _ = _rag01_eslesmeleri(soru, kat, ozet)
+    varliklar = list(dict.fromkeys(eslesen_tablolar + rag_tablolar))
+
+    metrik_adaylari = ("toplam", "ortalama", "sayisi", "sayisini", "adedi", "kac", "ciro", "cirosu", "maas", "tutar", "maliyet", "kar")
+    metrikler = [m for m in metrik_adaylari if re.search(rf"\b{m}\b", soru_norm)]
+    for kpi in ozet["onayli_kpilar"]:
+        k_norm = knowledge.normalized(kpi.get("name", ""))
+        if k_norm and k_norm in soru_norm and kpi["name"] not in metrikler:
+            metrikler.append(kpi["name"])
+
+    filtre_isaretleri = ("sadece", "yalnizca", "haric", "disinda", "olmayan", "olan", "tamamlanan", "iptal", "istanbul", "ankara", "trabzon")
+    filtreler = [f for f in filtre_isaretleri if re.search(rf"\b{f}\b", soru_norm)]
+
+    tarih = temporal.resolve_temporal(soru)
+    siralama = "azalan" if re.search(r"\b(azalan|en yuksek|en cok|en fazla)\b", soru_norm) else (
+        "artan" if re.search(r"\b(artan|en dusuk|en az)\b", soru_norm) else None
+    )
+    gruplama = bool(re.search(r"\b(gore|bazinda|kiriliminda|grupla|sehirler\w*|kategoriler\w*|departmanlar\w*)\b", soru_norm))
+
+    ilk_n: int | None = None
+    m_ilk = re.search(r"\bilk\s+(\d+|bir|iki|uc|dort|bes|on)\b", soru_norm)
+    if m_ilk:
+        tr_nums = {"bir": 1, "iki": 2, "uc": 3, "dort": 4, "bes": 5, "on": 10}
+        raw_n = m_ilk.group(1)
+        ilk_n = int(raw_n) if raw_n.isdigit() else tr_nums.get(raw_n)
+
+    karsilastirma = bool(re.search(r"\b(karsilastir|kiyasla|farki nedir|gore orani)\b", soru_norm))
+    takip_kosulu = bool(konusma_turlari) and any(
+        re.search(rf"\b{w}\b", soru_norm) for w in ("sadece", "peki", "bunlarin", "onlarin", "ilk", "azalan", "artan")
+    )
+
+    return {
+        "varliklar": varliklar,
+        "metrikler": metrikler,
+        "filtreler": filtreler,
+        "tarih": tarih,
+        "siralama": siralama,
+        "gruplama": gruplama,
+        "ilk_n": ilk_n,
+        "karsilastirma": karsilastirma,
+        "takip_kosulu": takip_kosulu,
     }
