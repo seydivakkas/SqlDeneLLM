@@ -81,25 +81,43 @@ def append_record(
     approval_status: str = "bekliyor",
     error_category: str = "",
     path: Path | None = None,
+    sorgu_id: str | None = None,
+    resolved_question: str = "",
+    connection_id: str = "",
+    schema_version: str = "",
+    edited_sql: str = "",
+    demo_reference: bool = False,
 ) -> dict[str, Any]:
     """Yeni bir sorgu geçmişi kaydını hassas verilerden arındırarak JSONL dosyasına ekler."""
+    from sqldene import durum_makinesi as dm
+
     target = path or GECMIS_DOSYASI
+    qid = sorgu_id or f"QID-{uuid.uuid4().hex[:10]}"
+    tr_durum = dm.turkce_duruma_cevir(status)
     record = {
-        "id": f"QID-{uuid.uuid4().hex[:10]}",
+        "id": qid,
+        "sorgu_id": qid,
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "question": mask_sensitive_text(" ".join(str(question or "").split())),
+        "resolved_question": mask_sensitive_text(" ".join(str(resolved_question or question or "").split())),
         "dataset": str(dataset or schema or "lab"),
         "schema": str(schema or "lab"),
+        "connection_id": mask_sensitive_text(str(connection_id or "")),
+        "schema_version": str(schema_version or ""),
         "model": str(model or "qwen3.5:4b"),
         "rag_used": bool(rag_used),
         "memo_used": bool(memo_used),
         "tables": list(dict.fromkeys(tables or [])),
         "sql": mask_sensitive_text(str(sql or "").strip()),
+        "edited_sql": mask_sensitive_text(str(edited_sql or "").strip()),
         "duration_ms": max(0, int(duration_ms)),
         "row_count": row_count,
         "repair_count": max(0, int(repair_count)),
         "approval_status": str(approval_status),
-        "status": str(status or "UNKNOWN"),
+        "status": str(status or tr_durum.value),
+        "turkce_durum": tr_durum.value,
+        "durum_aciklamasi": dm.durum_aciklamasi(tr_durum),
+        "demo_reference": bool(demo_reference),
         "error_category": str(error_category or ""),
     }
     with _YAZMA_KILIDI:
@@ -135,10 +153,18 @@ def load_records(
     items.reverse()
     s_low = (search or "").strip().lower()
     out: list[dict[str, Any]] = []
+    from sqldene import durum_makinesi as dm
+
     for rec in items:
+        if "sorgu_id" not in rec:
+            rec["sorgu_id"] = rec.get("id", "")
+        if "turkce_durum" not in rec:
+            tr_d = dm.turkce_duruma_cevir(rec.get("status"))
+            rec["turkce_durum"] = tr_d.value
+            rec["durum_aciklamasi"] = dm.durum_aciklamasi(tr_d)
         if schema_filter != "ALL" and rec.get("schema") != schema_filter:
             continue
-        if status_filter != "ALL" and rec.get("status") != status_filter:
+        if status_filter != "ALL" and rec.get("status") != status_filter and rec.get("turkce_durum") != status_filter:
             continue
         if s_low:
             hay = f"{rec.get('question', '')} {rec.get('sql', '')} {rec.get('schema', '')}".lower()
