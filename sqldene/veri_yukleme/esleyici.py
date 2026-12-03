@@ -34,10 +34,11 @@ def dynamic_mappings(
     catalog_data: dict[str, Any] | None = None,
     staged_tables: dict[str, pd.DataFrame] | None = None,
     type_overrides: dict[str, str] | None = None,
-) -> list[dict[str, str]]:
-    """Yüklenen dosyalar, hazırlanan tablolar veya aktif PostgreSQL kataloğu için sütun -> hedef tip eşlemesi üretir."""
+    pk_overrides: dict[str, str | None] | None = None,
+) -> list[dict[str, Any]]:
+    """Yüklenen dosyalar, hazırlanan tablolar veya aktif PostgreSQL kataloğu için sütun -> hedef tip ve PK eşlemesi üretir."""
     safe_schema = loader.sanitize_identifier(target_schema, "ozel_veri")
-    rows: list[dict[str, str]] = []
+    rows: list[dict[str, Any]] = []
     overrides = type_overrides or {}
 
     def _pick_type(schema_part: str, table_part: str, col_part: str, default_type: str) -> str:
@@ -53,21 +54,24 @@ def dynamic_mappings(
         tables_map: dict[str, pd.DataFrame],
         raw_col_lookup: dict[tuple[str, str], str] | None = None,
         file_names: dict[str, str] | None = None,
-    ) -> list[dict[str, str]]:
-        out: list[dict[str, str]] = []
-        fks = loader.detect_foreign_keys(tables_map)
+    ) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        fks = loader.detect_foreign_keys(tables_map, pk_overrides=pk_overrides)
         fk_map = {(fk["from_table"], fk["from_column"]): f"{fk['to_table']}.{fk['to_column']}" for fk in fks}
         for tname, df in tables_map.items():
-            pk_col = loader.detect_primary_key(tname, df)
+            overridden_pk, pk_val = loader._resolve_pk_override(pk_overrides, tname, df)
+            pk_col = pk_val if overridden_pk else loader.detect_primary_key(tname, df)
             src_prefix = file_names.get(tname, tname) if file_names else tname
             for col in df.columns:
-                role = "PK" if col == pk_col else (f"FK → {fk_map[(tname, col)]}" if (tname, col) in fk_map else "Sütun")
+                is_pk = col == pk_col
+                role = "PK" if is_pk else (f"FK → {fk_map[(tname, col)]}" if (tname, col) in fk_map else "Sütun")
                 raw_col = raw_col_lookup.get((tname, col), col) if raw_col_lookup else col
                 inferred = loader.infer_pg_type(df[col])
                 out.append({
                     "source": f"{src_prefix} :: {raw_col}",
                     "target": f"{safe_schema}.{tname}.{col}",
                     "type": _pick_type(safe_schema, tname, col, inferred),
+                    "pk": is_pk,
                     "role": role,
                 })
         return out
@@ -148,12 +152,13 @@ def dynamic_mappings(
                     "source": f"{tname}.{cname}",
                     "target": f"{cat_schema}.{tname}.{cname}",
                     "type": _pick_type(cat_schema, tname, cname, base_type),
+                    "pk": role == "PK",
                     "role": role,
                 })
         if rows:
             return rows
 
-    return [dict(item, role="Önerilen") for item in DEFAULT_COLUMN_MAPPINGS]
+    return [dict(item, pk=False, role="Önerilen") for item in DEFAULT_COLUMN_MAPPINGS]
 
 
 def extract_type_overrides(rows: list[dict[str, Any]]) -> dict[str, str]:
@@ -170,6 +175,67 @@ def extract_type_overrides(rows: list[dict[str, Any]]) -> dict[str, str]:
             continue
         extracted[key] = loader.normalize_pg_type(row.get("type"), fallback="TEXT")
     return extracted
+
+
+def extract_pk_overrides(rows: list[dict[str, Any]]) -> dict[str, str | None]:
+    """Düzenlenen şema eşleme tablosundan {tablo: PK_sutunu_veya_None} sözlüğünü çıkarır."""
+    pk_map: dict[str, str | None] = {}
+    for row in rows or []:
+        target = str(row.get("target") or "").strip()
+        parts = [p.strip() for p in target.split(".") if p.strip()]
+        if len(parts) >= 3:
+            tname, cname = parts[-2], parts[-1]
+        elif len(parts) == 2:
+            tname, cname = parts[0], parts[1]
+        else:
+            continue
+        pk_map.setdefault(tname, None)
+        if row.get("pk") and pk_map[tname] is None:
+            pk_map[tname] = cname
+    return pk_map
+
+
+def build_staged_catalog(
+    schema_name: str,
+    tables: dict[str, pd.DataFrame],
+    pk_overrides: dict[str, str | None] | None = None,
+    fks: list[dict[str, str]] | None = None,
+    type_overrides: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Hazırlanan (staged_import) tabloları için theme.fk_graph_svg uyumlu katalog sözlüğü üretir."""
+    safe_schema = loader.sanitize_identifier(schema_name, "ozel_veri")
+    t_overrides = type_overrides or {}
+    cat_tables: dict[str, dict[str, Any]] = {}
+
+    for raw_tname, df in (tables or {}).items():
+        if not isinstance(df, pd.DataFrame):
+            continue
+        tname = loader.sanitize_identifier(str(raw_tname or "tablo"))
+        overridden_pk, pk_val = loader._resolve_pk_override(pk_overrides, tname, df)
+        pk_col = pk_val if overridden_pk else loader.detect_primary_key(tname, df)
+        cols_dict: dict[str, dict[str, Any]] = {}
+        for col in df.columns:
+            col_s = str(col)
+            inferred = loader.infer_pg_type(df[col])
+            ov = t_overrides.get(f"{tname}.{col_s}") or t_overrides.get(f"{safe_schema}.{tname}.{col_s}")
+            pg_type = loader.normalize_pg_type(ov, fallback=inferred) if ov else inferred
+            cols_dict[col_s] = {"type": pg_type}
+        cat_tables[tname] = {
+            "primary_keys": [pk_col] if pk_col else [],
+            "columns": cols_dict,
+        }
+
+    resolved_fks = (
+        list(fks)
+        if fks is not None
+        else loader.detect_foreign_keys(tables or {}, pk_overrides=pk_overrides)
+    )
+    return {
+        "schema": safe_schema,
+        "is_live": False,
+        "tables": cat_tables,
+        "foreign_keys": resolved_fks,
+    }
 
 
 def _attach_legacy_keys(result: dict[str, Any]) -> dict[str, Any]:
@@ -198,6 +264,8 @@ def validate_integrity(
     fixture: dict[str, Any] | None = None,
     schema: str | None = None,
     dsn: str | None = None,
+    pk_overrides: dict[str, str | None] | None = None,
+    approved_fks: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Herhangi bir aktif PostgreSQL şeması veya bellek içi tablo sözlüğü için PK/FK bütünlüğünü doğrular."""
     if schema:
@@ -228,12 +296,17 @@ def validate_integrity(
     pk_results: list[dict[str, Any]] = []
     pk_cols_by_table: dict[str, str] = {}
     for tname, df in dfs.items():
-        pk_col = loader.detect_primary_key(tname, df)
-        if not pk_col and len(df.columns) > 0:
-            pk_col = df.columns[0]
+        overridden_pk, pk_val = loader._resolve_pk_override(pk_overrides, tname, df)
+        if overridden_pk:
+            pk_col = pk_val
+        else:
+            pk_col = loader.detect_primary_key(tname, df)
+            if not pk_col and len(df.columns) > 0:
+                pk_col = df.columns[0]
         if pk_col:
             pk_cols_by_table[tname] = pk_col
             total = len(df)
+            non_null = int(df[pk_col].notna().sum())
             uniq = int(df[pk_col].nunique(dropna=True))
             pk_results.append({
                 "table": tname,
@@ -241,10 +314,19 @@ def validate_integrity(
                 "unique_count": uniq,
                 "total_rows": total,
                 "ratio": f"{uniq}/{total}",
-                "valid": uniq == total,
+                "valid": non_null == total and uniq == total,
             })
 
-    fks = loader.detect_foreign_keys(dfs, verify_subset=False)
+    if approved_fks is not None:
+        fks = [
+            fk for fk in approved_fks
+            if fk.get("from_table") in dfs
+            and fk.get("to_table") in dfs
+            and fk.get("from_column") in dfs[fk["from_table"]].columns
+            and fk.get("to_column") in dfs[fk["to_table"]].columns
+        ]
+    else:
+        fks = loader.detect_foreign_keys(dfs, verify_subset=False, pk_overrides=pk_overrides)
     fk_results: list[dict[str, Any]] = []
     for fk in fks:
         ft, fc = fk["from_table"], fk["from_column"]

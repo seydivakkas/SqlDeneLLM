@@ -270,9 +270,10 @@ def data_sources() -> None:
             st.divider()
             st.markdown(f"**Keşfedilen Tablolar (`{staged['schema']}`)**")
             staged_overrides = staged.get("type_overrides") or {}
+            staged_pks = staged.get("pk_overrides") or {}
             tbl_summary = []
             for tname, df in staged["tables"].items():
-                pk = loader.detect_primary_key(tname, df)
+                pk = staged_pks[tname] if tname in staged_pks else loader.detect_primary_key(tname, df)
                 col_types = ", ".join(
                     f"{c} ({staged_overrides.get(f'{tname}.{c}') or loader.infer_pg_type(df[c])})"
                     for c in list(df.columns)[:5]
@@ -287,22 +288,48 @@ def data_sources() -> None:
                     "Örnek Tipler": col_types,
                 })
             st.dataframe(pd.DataFrame(tbl_summary), width="stretch", hide_index=True)
-            if staged_overrides:
-                st.caption(f"Özel tip eşleme aktif: {len(staged_overrides)} sütun için seçilen PostgreSQL tipleri kullanılacak.")
-            if st.button("🛠️ Sütun Tiplerini Düzenle (06 · Şema Eşleme)", key="edit_staged_types_btn"):
-                _go("06 · Şema Eşleme")
+            if staged_overrides or staged_pks:
+                st.caption(
+                    f"Özel şema tercihleri aktif: {len(staged_overrides)} sütun tipi, "
+                    f"{len(staged_pks)} tablo PK ayarı."
+                )
+            sc1, sc2 = st.columns(2)
+            with sc1:
+                if st.button("🛠️ Sütun Tipleri & PK Düzenle (06 · Şema Eşleme)", key="edit_staged_types_btn"):
+                    _go("06 · Şema Eşleme")
+            with sc2:
+                if st.button("🔗 İlişkileri Doğrula / Düzenle (07 · Tablo İlişkileri)", key="edit_staged_fks_btn"):
+                    _go("07 · Tablo İlişkileri")
 
             det_fks = staged.get("detected_fks", [])
+            has_approved_key = "approved_fks" in staged
+            approved_list = staged.get("approved_fks") or []
+            approved_set = {
+                (fk["from_table"], fk["from_column"], fk["to_table"], fk["to_column"])
+                for fk in approved_list
+            }
+            all_fks: list[dict[str, str]] = []
+            seen_fk_keys: set[tuple[str, str, str, str]] = set()
+            for fk in list(det_fks) + list(approved_list):
+                k = (fk["from_table"], fk["from_column"], fk["to_table"], fk["to_column"])
+                if k not in seen_fk_keys:
+                    seen_fk_keys.add(k)
+                    all_fks.append(fk)
+
             approved_fks: list[dict[str, str]] = []
-            if det_fks:
+            if all_fks:
                 st.markdown("**Olası Tablo İlişkileri (Kullanıcı Onayı)**")
                 fk_df = pd.DataFrame([
                     {
-                        "Onayla": True,
+                        "Onayla": (
+                            (fk["from_table"], fk["from_column"], fk["to_table"], fk["to_column"]) in approved_set
+                            if has_approved_key
+                            else True
+                        ),
                         "Kaynak": f"{fk['from_table']}.{fk['from_column']}",
                         "Hedef": f"{fk['to_table']}.{fk['to_column']}",
                     }
-                    for fk in det_fks
+                    for fk in all_fks
                 ])
                 edited_fks = st.data_editor(
                     fk_df,
@@ -311,7 +338,7 @@ def data_sources() -> None:
                     hide_index=True,
                     key="staged_fk_editor",
                 )
-                for row, raw_fk in zip(edited_fks.to_dict("records"), det_fks):
+                for row, raw_fk in zip(edited_fks.to_dict("records"), all_fks):
                     if row.get("Onayla"):
                         approved_fks.append(raw_fk)
             else:
@@ -325,6 +352,7 @@ def data_sources() -> None:
                         dsn=_active_dsn(),
                         approved_fks=approved_fks,
                         column_type_overrides=staged.get("type_overrides"),
+                        pk_overrides=staged.get("pk_overrides"),
                     )
                     datasets.register_dataset(res["schema"], display_name=staged.get("display_name", res["schema"]))
                     st.session_state.get("schema_type_overrides", {}).pop(staged["schema"], None)
@@ -453,16 +481,18 @@ def schema_mapping() -> None:
 
     if has_staged:
         st.info(
-            f"`{target_schema}` için hazırlanan veri aktarımı aktif. Burada seçtiğiniz PostgreSQL sütun tipleri "
-            "`02 · Veri Kaynakları` sayfasındaki tablo oluşturma adımına doğrudan aktarılır."
+            f"`{target_schema}` için hazırlanan veri aktarımı aktif. Burada seçtiğiniz PostgreSQL sütun tipleri ve "
+            "Birincil Anahtar (PK) seçimleri `02 · Veri Kaynakları` ve `07 · Tablo İlişkileri` adımlarına aktarılır."
         )
         existing_overrides = staged.get("type_overrides") or {}
+        existing_pk_overrides = staged.get("pk_overrides")
     else:
         st.caption(
             f"`{target_schema}` canlı şeması veya seçili dosyalar için önizleme. Yeni veri aktarımında özel tip "
-            "atamak için `02 · Veri Kaynakları` sayfasından dosya/klasör hazırlayabilirsiniz."
+            "ve PK atamak için `02 · Veri Kaynakları` sayfasından dosya/klasör hazırlayabilirsiniz."
         )
         existing_overrides = (st.session_state.get("schema_type_overrides") or {}).get(target_schema, {})
+        existing_pk_overrides = None
 
     rows = mapper.dynamic_mappings(
         files=st.session_state.get("files"),
@@ -470,11 +500,13 @@ def schema_mapping() -> None:
         catalog_data=active_cat,
         staged_tables=(staged or {}).get("tables"),
         type_overrides=existing_overrides,
+        pk_overrides=existing_pk_overrides,
     )
     type_options = list(dict.fromkeys(list(loader.ALLOWED_PG_TYPES) + [r["type"] for r in rows]))
+    disabled_cols = ["source", "target", "role"] if has_staged else ["source", "target", "role", "pk"]
     edited_df = st.data_editor(
         pd.DataFrame(rows),
-        disabled=["source", "target", "role"],
+        disabled=disabled_cols,
         column_config={
             "source": st.column_config.TextColumn("Kaynak Sütun"),
             "target": st.column_config.TextColumn("Hedef Sütun"),
@@ -483,6 +515,7 @@ def schema_mapping() -> None:
                 options=type_options,
                 required=True,
             ),
+            "pk": st.column_config.CheckboxColumn("PK"),
             "role": st.column_config.TextColumn("Rol"),
         },
         width="stretch",
@@ -490,23 +523,41 @@ def schema_mapping() -> None:
         key=f"schema_mapping_editor_{target_schema}",
     )
 
-    def _save_overrides() -> dict[str, str]:
-        overrides = mapper.extract_type_overrides(edited_df.to_dict("records"))
+    def _save_overrides() -> tuple[dict[str, str], list[str]]:
+        records = edited_df.to_dict("records")
+        overrides = mapper.extract_type_overrides(records)
         st.session_state.setdefault("schema_type_overrides", {})[target_schema] = overrides
+        pk_warnings: list[str] = []
         if has_staged and staged is not None:
             staged["type_overrides"] = overrides
-        return overrides
+            pk_overrides = mapper.extract_pk_overrides(records)
+            staged["pk_overrides"] = pk_overrides
+            staged["detected_fks"] = loader.detect_foreign_keys(staged["tables"], pk_overrides=pk_overrides)
+            staged.pop("approved_fks", None)
+            for tname, pk_col in pk_overrides.items():
+                if pk_col and tname in staged["tables"]:
+                    df_t = staged["tables"][tname]
+                    if pk_col in df_t.columns:
+                        s = df_t[pk_col]
+                        if s.isna().any() or not s.is_unique:
+                            pk_warnings.append(f"`{tname}.{pk_col}` sütununda NULL veya tekrarlayan değer var.")
+        return overrides, pk_warnings
 
     b1, b2, b3 = st.columns(3)
     with b1:
-        if st.button("💾 Tip Eşlemelerini Kaydet", key="save_schema_mapping_btn"):
-            saved = _save_overrides()
-            st.success(f"`{target_schema}` için {len(saved)} sütun tipi kaydedildi.")
+        if st.button("💾 Tip ve PK Eşlemelerini Kaydet", key="save_schema_mapping_btn"):
+            saved, warns = _save_overrides()
+            st.success(f"`{target_schema}` için {len(saved)} sütun ayarı kaydedildi.")
+            for w in warns:
+                st.warning(w)
     with b2:
-        if st.button("🔄 Otomatik Tiplere Sıfırla", key="reset_schema_mapping_btn"):
+        if st.button("🔄 Otomatik Değerlere Sıfırla", key="reset_schema_mapping_btn"):
             st.session_state.get("schema_type_overrides", {}).pop(target_schema, None)
             if has_staged and staged is not None:
                 staged.pop("type_overrides", None)
+                staged.pop("pk_overrides", None)
+                staged.pop("approved_fks", None)
+                staged["detected_fks"] = loader.detect_foreign_keys(staged["tables"])
             st.rerun()
     with b3:
         if st.button("Eşlemeleri Onayla →", type="primary", key="confirm_schema_mapping_btn"):
@@ -523,29 +574,63 @@ def schema_mapping() -> None:
 def table_relations() -> None:
     active_schema = st.session_state.get("active_schema", "lab")
     dsn = _active_dsn()
-    active_cat = runtime.live_catalog(dsn=dsn, schema=active_schema)
-    _page_header(
-        "07",
-        "Tablo İlişkileri",
-        f"`{active_schema}` şeması için canlı Primary Key benzersizliği ve Foreign Key referans bütünlüğü doğrulaması.",
-    )
-    st.markdown(theme.fk_graph_svg(catalog_data=active_cat), unsafe_allow_html=True)
+    staged = st.session_state.get("staged_import")
+    has_staged = bool(staged and staged.get("tables"))
 
-    mem_fixture: dict[str, Any] | None = None
-    if st.session_state.get("files") and any("df" in f for f in st.session_state["files"]):
-        mem_fixture = {
-            str(f.get("table") or f.get("name")): f["df"]
-            for f in st.session_state["files"]
-            if "df" in f
-        }
-    elif not active_cat.get("is_live") and active_schema == "lab":
-        mem_fixture = runtime.DEMO_FIXTURE
+    if has_staged and staged is not None:
+        target_schema = staged["schema"]
+        _page_header(
+            "07",
+            "Tablo İlişkileri",
+            f"`{target_schema}` için hazırlanan tabloların Primary Key benzersizliği ve Foreign Key bütünlük doğrulaması.",
+        )
+        st.info(
+            f"`{target_schema}` veri aktarımı için PK/FK önizleme ve ilişki onay ekranı. Onayladığınız veya manuel "
+            "eklediğiniz FK ilişkileri PostgreSQL aktarımına doğrudan uygulanır."
+        )
+        det_fks = staged.get("detected_fks", [])
+        has_approved_key = "approved_fks" in staged
+        current_fks = list(staged.get("approved_fks") or []) if has_approved_key else list(det_fks)
 
-    integrity = mapper.validate_integrity(
-        fixture=mem_fixture,
-        schema=active_schema if active_cat.get("is_live") else None,
-        dsn=dsn,
-    )
+        staged_cat = mapper.build_staged_catalog(
+            target_schema,
+            staged["tables"],
+            pk_overrides=staged.get("pk_overrides"),
+            fks=current_fks,
+            type_overrides=staged.get("type_overrides"),
+        )
+        st.markdown(theme.fk_graph_svg(catalog_data=staged_cat), unsafe_allow_html=True)
+        integrity = mapper.validate_integrity(
+            fixture=staged["tables"],
+            schema=None,
+            dsn=dsn,
+            pk_overrides=staged.get("pk_overrides"),
+            approved_fks=current_fks,
+        )
+    else:
+        active_cat = runtime.live_catalog(dsn=dsn, schema=active_schema)
+        _page_header(
+            "07",
+            "Tablo İlişkileri",
+            f"`{active_schema}` şeması için canlı Primary Key benzersizliği ve Foreign Key referans bütünlüğü doğrulaması.",
+        )
+        st.markdown(theme.fk_graph_svg(catalog_data=active_cat), unsafe_allow_html=True)
+
+        mem_fixture: dict[str, Any] | None = None
+        if st.session_state.get("files") and any("df" in f for f in st.session_state["files"]):
+            mem_fixture = {
+                str(f.get("table") or f.get("name")): f["df"]
+                for f in st.session_state["files"]
+                if "df" in f
+            }
+        elif not active_cat.get("is_live") and active_schema == "lab":
+            mem_fixture = runtime.DEMO_FIXTURE
+
+        integrity = mapper.validate_integrity(
+            fixture=mem_fixture,
+            schema=active_schema if active_cat.get("is_live") else None,
+            dsn=dsn,
+        )
 
     if integrity.get("all_valid"):
         st.success(f"`{integrity.get('schema', active_schema)}` şemasındaki tüm PK ve FK kısıtları doğrulandı ({integrity.get('source', 'canlı')}).")
@@ -597,9 +682,97 @@ def table_relations() -> None:
     with st.expander("Ham Bütünlük Raporu (JSON)", expanded=False):
         st.json(integrity)
 
-    if st.button("İlişkileri Onayla ve PostgreSQL'e Geç →", type="primary"):
-        st.session_state.related = True
-        _go("08 · PostgreSQL Veri Merkezi")
+    if has_staged and staged is not None:
+        st.divider()
+        st.subheader("İlişki Onayı ve Manuel FK Ekleme (`staged_import`)")
+        det_fks = staged.get("detected_fks", [])
+        has_approved_key = "approved_fks" in staged
+        approved_list = staged.get("approved_fks") or []
+        approved_set = {
+            (fk["from_table"], fk["from_column"], fk["to_table"], fk["to_column"])
+            for fk in approved_list
+        }
+        all_fks: list[dict[str, str]] = []
+        seen_fk: set[tuple[str, str, str, str]] = set()
+        for fk in list(det_fks) + list(approved_list):
+            k = (fk["from_table"], fk["from_column"], fk["to_table"], fk["to_column"])
+            if k not in seen_fk:
+                seen_fk.add(k)
+                all_fks.append(fk)
+
+        edited_approved: list[dict[str, str]] = []
+        if all_fks:
+            fk_df = pd.DataFrame([
+                {
+                    "Onayla": (
+                        (fk["from_table"], fk["from_column"], fk["to_table"], fk["to_column"]) in approved_set
+                        if has_approved_key
+                        else True
+                    ),
+                    "Kaynak": f"{fk['from_table']}.{fk['from_column']}",
+                    "Hedef": f"{fk['to_table']}.{fk['to_column']}",
+                }
+                for fk in all_fks
+            ])
+            edited_fk_df = st.data_editor(
+                fk_df,
+                disabled=["Kaynak", "Hedef"],
+                width="stretch",
+                hide_index=True,
+                key=f"rel_staged_fk_editor_{staged['schema']}",
+            )
+            for row, raw_fk in zip(edited_fk_df.to_dict("records"), all_fks):
+                if row.get("Onayla"):
+                    edited_approved.append(raw_fk)
+        else:
+            st.caption("Otomatik FK adayı bulunamadı; aşağıdan manuel FK ekleyebilirsiniz.")
+
+        table_names = list(staged["tables"].keys())
+        if len(table_names) >= 2:
+            with st.expander("➕ Manuel FK İlişkisi Ekle", expanded=False):
+                mc1, mc2, mc3, mc4 = st.columns(4)
+                from_tbl = mc1.selectbox("Kaynak Tablo", table_names, key="manual_fk_from_tbl")
+                from_col = mc2.selectbox(
+                    "Kaynak Sütun",
+                    list(staged["tables"][from_tbl].columns),
+                    key="manual_fk_from_col",
+                )
+                to_tbl_opts = [t for t in table_names if t != from_tbl] or table_names
+                to_tbl = mc3.selectbox("Hedef Tablo", to_tbl_opts, key="manual_fk_to_tbl")
+                to_col = mc4.selectbox(
+                    "Hedef Sütun",
+                    list(staged["tables"][to_tbl].columns),
+                    key="manual_fk_to_col",
+                )
+                if st.button("FK Ekle", key="add_manual_fk_btn"):
+                    new_fk = {
+                        "from_table": from_tbl,
+                        "from_column": from_col,
+                        "to_table": to_tbl,
+                        "to_column": to_col,
+                    }
+                    new_key = (from_tbl, from_col, to_tbl, to_col)
+                    base_list = list(edited_approved)
+                    if all((f["from_table"], f["from_column"], f["to_table"], f["to_column"]) != new_key for f in base_list):
+                        base_list.append(new_fk)
+                    staged["approved_fks"] = base_list
+                    st.rerun()
+
+        rb1, rb2 = st.columns(2)
+        with rb1:
+            if st.button("💾 Onaylı FK'ları Kaydet", key="save_rel_fks_btn"):
+                staged["approved_fks"] = edited_approved
+                st.success(f"{len(edited_approved)} FK ilişkisi kaydedildi.")
+                st.rerun()
+        with rb2:
+            if st.button("📥 Veri Aktarımına Dön (PostgreSQL'e Yükle)", type="primary", key="rel_back_import_btn"):
+                staged["approved_fks"] = edited_approved
+                st.session_state.related = True
+                _go("02 · Veri Kaynakları")
+    else:
+        if st.button("İlişkileri Onayla ve PostgreSQL'e Geç →", type="primary"):
+            st.session_state.related = True
+            _go("08 · PostgreSQL Veri Merkezi")
 
 
 def postgres_hub() -> None:

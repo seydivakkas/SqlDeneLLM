@@ -304,12 +304,40 @@ def detect_primary_key(table_name: str, df: pd.DataFrame) -> str | None:
     return None
 
 
-def detect_foreign_keys(tables: dict[str, pd.DataFrame], verify_subset: bool = True) -> list[dict[str, str]]:
+def _resolve_pk_override(
+    pk_overrides: dict[str, str | None] | None,
+    table_name: str,
+    df: pd.DataFrame,
+) -> tuple[bool, str | None]:
+    """Tablo için PK geçersiz kılma kaydı varsa (True, sütun_veya_None), yoksa (False, None) döndürür."""
+    if not pk_overrides:
+        return False, None
+    safe_t = sanitize_identifier(table_name)
+    for key in (table_name, safe_t):
+        if key in pk_overrides:
+            cand = pk_overrides[key]
+            if not cand:
+                return True, None
+            if cand in df.columns:
+                return True, str(cand)
+            safe_cand = sanitize_identifier(str(cand), "sutun")
+            if safe_cand in df.columns:
+                return True, safe_cand
+            return True, None
+    return False, None
+
+
+def detect_foreign_keys(
+    tables: dict[str, pd.DataFrame],
+    verify_subset: bool = True,
+    pk_overrides: dict[str, str | None] | None = None,
+) -> list[dict[str, str]]:
     """PK/FK sütun adlarına ve isteğe bağlı değer kapsama oranına bakarak tablolar arası FK ilişkilerini tespit eder."""
     pk_by_table: dict[str, str] = {}
     fk_name_map: dict[str, tuple[str, str]] = {}
     for tname, df in tables.items():
-        pk_col = detect_primary_key(tname, df)
+        overridden, pk_val = _resolve_pk_override(pk_overrides, tname, df)
+        pk_col = pk_val if overridden else detect_primary_key(tname, df)
         if not pk_col:
             continue
         pk_by_table[tname] = pk_col
@@ -531,6 +559,7 @@ def load_dataframes_to_postgres(
     dsn: str | None = None,
     approved_fks: list[dict[str, str]] | None = None,
     column_type_overrides: dict[Any, Any] | None = None,
+    pk_overrides: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Verilen DataFrame sözlüğünü yeni/hedef PostgreSQL şemasına tablo ve onaylı FK olarak yükler."""
     import psycopg
@@ -542,7 +571,7 @@ def load_dataframes_to_postgres(
     if not tables:
         raise ValueError("Yüklenecek en az bir tablo gerekir.")
 
-    fks = list(approved_fks) if approved_fks is not None else detect_foreign_keys(tables)
+    fks = list(approved_fks) if approved_fks is not None else detect_foreign_keys(tables, pk_overrides=pk_overrides)
     summary_tables: list[dict[str, Any]] = []
 
     with psycopg.connect(dsn or DEFAULT_ADMIN_DSN, connect_timeout=5) as conn:
@@ -564,7 +593,10 @@ def load_dataframes_to_postgres(
                     )
                 )
 
-                pk_col = detect_primary_key(safe_table, df)
+                overridden_pk, pk_val = _resolve_pk_override(pk_overrides, safe_table, df)
+                if not overridden_pk:
+                    overridden_pk, pk_val = _resolve_pk_override(pk_overrides, tname, df)
+                pk_col = pk_val if overridden_pk else detect_primary_key(safe_table, df)
                 col_defs = []
                 col_types_map: dict[str, str] = {}
                 for col in df.columns:
@@ -610,6 +642,7 @@ def load_dataframes_to_postgres(
                     "rows": len(df),
                     "columns": list(df.columns),
                     "column_types": col_types_map,
+                    "primary_key": pk_col,
                 })
 
             # Tespit edilen Foreign Key kısıtlarını ekle
@@ -689,6 +722,7 @@ def load_directory_to_postgres(
     dsn: str | None = None,
     approved_fks: list[dict[str, str]] | None = None,
     column_type_overrides: dict[Any, Any] | None = None,
+    pk_overrides: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Yerel bir klasördeki tüm CSV/TSV/XLSX/JSON dosyalarını okur ve yeni PostgreSQL şemasına yükler."""
     dfs = parse_directory_tables(directory)
@@ -698,6 +732,7 @@ def load_directory_to_postgres(
         dsn=dsn,
         approved_fks=approved_fks,
         column_type_overrides=column_type_overrides,
+        pk_overrides=pk_overrides,
     )
 
 
