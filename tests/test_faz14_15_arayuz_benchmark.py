@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 
 import pandas as pd
@@ -111,3 +112,23 @@ def test_e0_kati_izolasyon_ve_benchmark_rapor_kirilimi(tmp_path: Path):
     md_text = paths["md"].read_text(encoding="utf-8")
     assert "Temiz (%)" in md_text
     assert "E2_MODUNDAN_E1_MODUNA_GECILDI" in md_text
+
+
+def test_decimal_sutunlu_sonuc_dinamik_grafik_turleri_ve_kpi():
+    """PostgreSQL NUMERIC/Decimal sütunları KPI ve tüm grafik türleri (bar/line/pie/scatter/table) için algılanmalıdır."""
+    df = pd.DataFrame({
+        "customer_name": ["Müşteri 06", "Müşteri 01", "Müşteri 03", "Müşteri 07"],
+        "ciro": [Decimal("21000"), Decimal("16500"), Decimal("16200"), Decimal("15700")],
+    })
+    intel = result_intel.analyze_results("İlk 4 müşteri", df, schema_name="lab")
+    assert intel["recommended_chart"] == "bar"
+    assert len(intel["kpis"]) == 2
+    assert intel["kpis"][0]["value"] == "69.400"
+
+    assert result_intel.build_plotly_figure(df, chart_type="bar").data[0].type == "bar"
+    assert result_intel.build_plotly_figure(df, chart_type="pie").data[0].type == "pie"
+    line_fig = result_intel.build_plotly_figure(df, chart_type="line")
+    assert line_fig.data[0].type == "scatter" and "lines" in (line_fig.data[0].mode or "")
+    scatter_fig = result_intel.build_plotly_figure(df, chart_type="scatter")
+    assert scatter_fig.data[0].type == "scatter" and scatter_fig.data[0].mode == "markers"
+    assert result_intel.build_plotly_figure(df, chart_type="table") is None

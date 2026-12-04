@@ -2432,6 +2432,9 @@ def analysis_reports() -> None:
         df,
         st.session_state.last_sql or "",
         schema_name=schema_name,
+        truncated=bool(res.get("truncated", False)),
+        row_limit=int(res.get("row_limit", 1000)),
+        source=str(res.get("source", "POSTGRESQL")),
     )
 
     if intel.get("kpis"):
@@ -2458,7 +2461,7 @@ def analysis_reports() -> None:
     picked_chart = st.selectbox("Grafik Türü", chart_opts, format_func=lambda x: chart_labels[x], key="report_chart_type")
     fig = result_intel.build_plotly_figure(df, chart_type=picked_chart, title=st.session_state.last_question or "")
     if fig is not None:
-        st.plotly_chart(fig, width="stretch")
+        st.plotly_chart(fig, width="stretch", key=f"report_plotly_{picked_chart}")
 
     st.dataframe(df, width="stretch", hide_index=True)
 

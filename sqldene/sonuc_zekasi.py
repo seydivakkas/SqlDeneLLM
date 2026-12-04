@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 import io
 import re
 from pathlib import Path
@@ -19,6 +20,8 @@ def format_tr_number(val: Any) -> str:
         return "Evet" if val else "Hayır"
     if isinstance(val, int):
         return f"{val:,}".replace(",", ".")
+    if isinstance(val, Decimal):
+        val = float(val)
     if isinstance(val, float):
         if val.is_integer():
             return f"{int(val):,}".replace(",", ".")
@@ -27,8 +30,25 @@ def format_tr_number(val: Any) -> str:
     return str(val)
 
 
+def _coerce_numeric_series(s: pd.Series) -> pd.Series | None:
+    """Native sayısal veya PostgreSQL Decimal/sayısal object sütunlarını float/numeric seriye çevirir."""
+    if pd.api.types.is_bool_dtype(s):
+        return None
+    if pd.api.types.is_numeric_dtype(s):
+        return pd.to_numeric(s, errors="coerce")
+    non_null = s.dropna()
+    if non_null.empty:
+        return None
+    if all(isinstance(v, (int, float, Decimal)) and not isinstance(v, bool) for v in non_null):
+        return pd.to_numeric(s.map(lambda v: float(v) if isinstance(v, Decimal) else v), errors="coerce")
+    converted = pd.to_numeric(non_null, errors="coerce")
+    if converted.notna().all():
+        return pd.to_numeric(s, errors="coerce")
+    return None
+
+
 def _numeric_and_category_cols(df: pd.DataFrame) -> tuple[list[str], list[str]]:
-    num_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c])]
+    num_cols = [c for c in df.columns if _coerce_numeric_series(df[c]) is not None]
     cat_cols = [c for c in df.columns if c not in num_cols]
     return num_cols, cat_cols
 
@@ -75,13 +95,19 @@ def build_plotly_figure(df: pd.DataFrame, chart_type: str = "auto", title: str =
     x_col = cat_cols[0] if cat_cols else df.columns[0]
     y_col = num_cols[0] if num_cols[0] != x_col else (num_cols[1] if len(num_cols) > 1 else num_cols[0])
     plot_df = df.head(30).copy()
+    for nc in num_cols:
+        coerced = _coerce_numeric_series(plot_df[nc])
+        if coerced is not None:
+            plot_df[nc] = coerced
 
     if chosen == "line":
         fig = px.line(plot_df, x=x_col, y=y_col, markers=True, title=title or None)
     elif chosen == "pie":
         fig = px.pie(plot_df, names=x_col, values=y_col, title=title or None)
-    elif chosen == "scatter" and len(num_cols) >= 2:
-        fig = px.scatter(plot_df, x=num_cols[0], y=num_cols[1], title=title or None)
+    elif chosen == "scatter":
+        sx = num_cols[0] if len(num_cols) >= 2 else x_col
+        sy = num_cols[1] if len(num_cols) >= 2 else y_col
+        fig = px.scatter(plot_df, x=sx, y=sy, title=title or None)
     else:
         fig = px.bar(plot_df, x=x_col, y=y_col, title=title or None, text_auto=".2s")
 
@@ -165,7 +191,9 @@ def analyze_results(
     if cat_cols and metric_cols and row_count > 1:
         c_col = cat_cols[0]
         n_col = metric_cols[0]
-        valid_df = df[[c_col, n_col]].dropna()
+        valid_df = df[[c_col, n_col]].copy()
+        valid_df[n_col] = pd.to_numeric(valid_df[n_col].map(lambda v: float(v) if isinstance(v, Decimal) else v), errors="coerce")
+        valid_df = valid_df.dropna()
         if not valid_df.empty:
             top_idx = valid_df[n_col].idxmax()
             bot_idx = valid_df[n_col].idxmin()
