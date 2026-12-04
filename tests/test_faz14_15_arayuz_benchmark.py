@@ -132,3 +132,36 @@ def test_decimal_sutunlu_sonuc_dinamik_grafik_turleri_ve_kpi():
     scatter_fig = result_intel.build_plotly_figure(df, chart_type="scatter")
     assert scatter_fig.data[0].type == "scatter" and scatter_fig.data[0].mode == "markers"
     assert result_intel.build_plotly_figure(df, chart_type="table") is None
+
+
+def test_dinamik_er_diyagrami_ok_etiketleri_ve_veri_tipleri():
+    """fk_graph_svg her veri setine özgü ok üstü etiketler (N:1 / BİLEŞİK) ve veri tipi etiketleri üretmelidir."""
+    from arayuz import tema as theme
+
+    cat = {
+        "schema": "kurumsal_finans",
+        "tables": {
+            "butce": {
+                "primary_keys": ["yil", "kalem_kod"],
+                "columns": {"yil": {"type": "INTEGER"}, "kalem_kod": {"type": "TEXT"}, "tutar": {"type": "NUMERIC(14, 2)"}},
+            },
+            "harcama": {
+                "primary_keys": ["harcama_id"],
+                "columns": {"harcama_id": {"type": "INTEGER"}, "yil": {"type": "INTEGER"}, "kalem_kod": {"type": "TEXT"}, "tutar": {"type": "NUMERIC(14, 2)"}},
+            },
+            "birim": {
+                "primary_keys": ["birim_id"],
+                "columns": {"birim_id": {"type": "INTEGER"}, "ad": {"type": "TEXT"}},
+            },
+        },
+        "foreign_keys": [
+            {"from_table": "harcama", "from_column": "yil, kalem_kod", "to_table": "butce", "to_column": "yil, kalem_kod"},
+            {"from_table": "harcama", "from_column": "birim_id", "to_table": "birim", "to_column": "birim_id"},
+        ],
+    }
+    svg = theme.fk_graph_svg(["harcama", "butce"], catalog_data=cat)
+    assert "Şema: kurumsal_finans · 3 tablo · 2 ilişki" in svg
+    assert "birim_id (N:1)" in svg
+    assert "BİLEŞİK (2)" in svg
+    assert "NUM" in svg
+    assert "INT" in svg
