@@ -49,8 +49,12 @@ def _katalog_ozeti_cikar(katalog: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def gercek_secenekler(katalog: dict[str, Any], kategori: str) -> list[str]:
-    """Kullanıcıya yalnızca aktif veri setinde gerçekten karşılanabilecek seçenekler üretir."""
+def gercek_secenekler(
+    katalog: dict[str, Any],
+    kategori: str,
+    eslesen_tablolar: list[str] | None = None,
+) -> list[str]:
+    """Kullanıcıya yalnızca aktif veri setinde ve ilgili tablolarda gerçekten karşılanabilecek seçenekler üretir."""
     ozet = _katalog_ozeti_cikar(katalog)
     secenekler: list[str] = []
 
@@ -77,35 +81,63 @@ def gercek_secenekler(katalog: dict[str, Any], kategori: str) -> list[str]:
             secenekler.append(f"{t_adi}.{s_adi} sütununa göre")
         return secenekler[:4]
 
-    # metrik / genel
+    # metrik / genel: eşleşen tablolar + FK ile ulaşılabilen komşuları ve anlamlı metrik sütunlarını öne çıkar
+    ilgili_tablolar = set(eslesen_tablolar or [])
+    if ilgili_tablolar and ozet["fkler"]:
+        for _ in range(2):
+            yeni = set(ilgili_tablolar)
+            for fk in ozet["fkler"]:
+                ft = str(fk.get("from_table") or "")
+                tt = str(fk.get("to_table") or "")
+                if ft in ilgili_tablolar and tt:
+                    yeni.add(tt)
+                if tt in ilgili_tablolar and ft:
+                    yeni.add(ft)
+            ilgili_tablolar = yeni
+
     for kpi in ozet["onayli_kpilar"]:
-        secenekler.append(f"{kpi['name']} değerine göre")
-    for _, s_adi in ozet["sayisal_sutunlar"][:3]:
+        kpi_tbls = set(kpi.get("tables") or [])
+        if not ilgili_tablolar or not kpi_tbls or (kpi_tbls & ilgili_tablolar):
+            secenekler.append(f"{kpi['name']} değerine göre")
+
+    _oncelik = ("ciro", "revenue", "net_amount", "amount", "tutar", "total", "maas", "salary", "kar", "profit", "quantity", "adet", "fiyat", "price", "puan", "score")
+
+    def _sutun_onceligi(item: tuple[str, str]) -> tuple[int, int, str]:
+        t_adi, s_adi = item
+        low = s_adi.lower()
+        in_scope = 0 if (not ilgili_tablolar or t_adi in ilgili_tablolar) else 1
+        metric_rank = next((i for i, k in enumerate(_oncelik) if k in low), len(_oncelik))
+        return (in_scope, metric_rank, s_adi)
+
+    sirali_sayisal = sorted(ozet["sayisal_sutunlar"], key=_sutun_onceligi)
+    for _, s_adi in sirali_sayisal[:2]:
         secenekler.append(f"{s_adi} toplamına göre")
-        secenekler.append(f"{s_adi} ortalamasına göre")
+        if len(secenekler) < 3:
+            secenekler.append(f"{s_adi} ortalamasına göre")
     secenekler.append("kayıt sayısına göre")
     return list(dict.fromkeys(secenekler))[:4]
 
 
-def _rag01_eslesmeleri(soru: str, katalog: dict[str, Any], ozet: dict[str, Any]) -> tuple[list[str], bool, int]:
+def _rag01_eslesmeleri(soru: str, katalog: dict[str, Any], ozet: dict[str, Any]) -> tuple[list[str], list[str], bool, int]:
     """RAG-01 kavram eşlemesini (TR sözlük + ek kırpma + örnek değerler) kapıya da uygular.
 
     Kapı yalnızca İngilizce tablo/sütun adlarını Türkçe soruda aradığında `lab` gibi şemalarda
     "Ürünleri listele" ya da "kalem başına ortalama net tutar" gibi açık sorular SUSPECT'e
     düşüyordu; oysa RAG-01 aynı soruyu `products` / `order_items.net_amount` ile eşleyebiliyor.
-    Dönen değerler: eşleşen tablolar, metrik/sayısal sütun eşleşmesi var mı, değer eşleşme sayısı.
+    Dönen değerler: eşleşen tablolar, doğrudan tablo eşleşmeleri, metrik/sayısal sütun eşleşmesi var mı, değer eşleşme sayısı.
     """
     tablolar = list((ozet.get("tablolar") or {}).keys())
     if not tablolar:
-        return [], False, 0
+        return [], [], False, 0
     try:
         items = knowledge.dynamic_synonyms_for_catalog(katalog, extra_synonyms=katalog.get("synonyms"))
         baglantilar = knowledge.query_links(soru, items=items)
     except Exception:
-        return [], False, 0
+        return [], [], False, 0
 
     sayisal = {f"{t}.{s}".lower() for t, s in ozet.get("sayisal_sutunlar", [])}
     eslesen: list[str] = []
+    dogrudan_tablolar: list[str] = []
     metrik_var = False
     deger_sayisi = 0
     for lnk in baglantilar:
@@ -113,15 +145,18 @@ def _rag01_eslesmeleri(soru: str, katalog: dict[str, Any], ozet: dict[str, Any])
         hedef_low = hedef.lower()
         tip = str(lnk.get("type", ""))
         for t in tablolar:
-            if re.search(rf"(?<![\w.]){re.escape(t.lower())}(?!\w)", hedef_low) and t not in eslesen:
-                eslesen.append(t)
+            if re.search(rf"(?<![\w.]){re.escape(t.lower())}(?!\w)", hedef_low):
+                if t not in eslesen:
+                    eslesen.append(t)
+                if tip == "table" and t not in dogrudan_tablolar:
+                    dogrudan_tablolar.append(t)
         # Yalnızca gerçekten sayısal bir sütuna bağlanan kavram "ölçüt belirtilmiş" sayılır;
         # ör. sözlükteki "en iyi müşteri" → customers.customer_name ölçüt değildir.
         if any(col in hedef_low for col in sayisal):
             metrik_var = True
         if tip in {"value", "value_match"}:
             deger_sayisi += 1
-    return eslesen, metrik_var, deger_sayisi
+    return eslesen, dogrudan_tablolar, metrik_var, deger_sayisi
 
 
 def _eslesen_varliklar(soru_norm: str, ozet: dict[str, Any], hucre_eslesmeleri: list[dict[str, Any]] | None) -> tuple[list[str], int]:
@@ -183,32 +218,29 @@ def incele(
         }
 
     eslesen_tablolar, deger_sayisi = _eslesen_varliklar(soru_norm, ozet, hucre_eslesmeleri)
-    rag_tablolar, rag_metrik_var, rag_deger_sayisi = _rag01_eslesmeleri(soru, kat, ozet)
+    rag_tablolar, rag_dogrudan_tablolar, rag_metrik_var, rag_deger_sayisi = _rag01_eslesmeleri(soru, kat, ozet)
     for t in rag_tablolar:
         if t not in eslesen_tablolar:
             eslesen_tablolar.append(t)
     deger_sayisi = max(deger_sayisi, rag_deger_sayisi)
 
-    # 2. Genel varlık/kapsam belirsizliği (çok kısa genel eylem sorusunda somut tablo/varlık adı yoksa)
+    # 2. Genel varlık/kapsam belirsizliği (çok kısa genel eylem sorusunda doğrudan tablo/varlık adı yoksa)
+    dogrudan_tablo_var = bool(rag_dogrudan_tablolar) or any(
+        knowledge.normalized(t.replace("_", " ")) in soru_norm
+        or knowledge.stem_tr(t) in kelimeler
+        for t in ozet["tablolar"]
+    )
     if (
         not turlar
         and len(kelimeler) <= 3
         and any(w in kelimeler for w in ("goster", "listele", "ver", "getir"))
-        and not any(
-            knowledge.normalized(t.replace("_", " ")) in soru_norm
-            or knowledge.stem_tr(t) in kelimeler
-            for t in ozet["tablolar"]
-        )
-        and not any(
-            w in {"urun", "urunler", "urunleri", "siparis", "siparisler", "siparisleri", "musteri", "musteriler", "musterileri"}
-            for w in kelimeler
-        )
+        and not dogrudan_tablo_var
     ):
         return {
             "karar": "AMBIGUOUS",
             "kategori": "varlik",
             "neden": "Hangi tablo veya kapsam (özet toplam / detay kayıt) istendiği net değil.",
-            "secenekler": gercek_secenekler(kat, "varlik"),
+            "secenekler": gercek_secenekler(kat, "varlik", eslesen_tablolar=eslesen_tablolar),
         }
 
     # 3. Karşılaştırma belirsizliği (tek varlık/değerle "karşılaştır")
@@ -253,12 +285,14 @@ def incele(
         r"\b(ortalama|toplam)\s+(ne kadar|nedir)\b",
         r"\ben\s+(?:cok|az)\s+\w+\s+(?:hangisi|kim|ne)\b",
     )
-    if not turlar and not metrik_var and any(re.search(p, soru_norm) for p in belirsiz_metrik_kaliplari):
+    zamirle_bagli = any(z in kelimeler for z in zamir_takip)
+    if (not turlar or not zamirle_bagli) and not metrik_var and any(re.search(p, soru_norm) for p in belirsiz_metrik_kaliplari):
+        hedef_txt = f"'{', '.join(eslesen_tablolar)}' için " if eslesen_tablolar else ""
         return {
             "karar": "AMBIGUOUS",
             "kategori": "metrik",
-            "neden": "Sıralama veya hesaplama için hangi ölçütün kullanılacağı belirtilmemiş.",
-            "secenekler": gercek_secenekler(kat, "metrik"),
+            "neden": f"{hedef_txt}sıralama veya hesaplama için hangi ölçütün kullanılacağı belirtilmemiş.",
+            "secenekler": gercek_secenekler(kat, "metrik", eslesen_tablolar=eslesen_tablolar),
         }
 
     # 6. Tablo ilişkisi (JOIN belirsizliği)
@@ -313,7 +347,7 @@ def niyet_analizi(
     kat = katalog or {"schema": "lab", "tables": {}, "foreign_keys": [], "kpis": [], "business_rules": []}
     ozet = _katalog_ozeti_cikar(kat)
     eslesen_tablolar, _ = _eslesen_varliklar(soru_norm, ozet, None)
-    rag_tablolar, _, _ = _rag01_eslesmeleri(soru, kat, ozet)
+    rag_tablolar, _, _, _ = _rag01_eslesmeleri(soru, kat, ozet)
     varliklar = list(dict.fromkeys(eslesen_tablolar + rag_tablolar))
 
     metrik_adaylari = ("toplam", "ortalama", "sayisi", "sayisini", "adedi", "kac", "ciro", "cirosu", "maas", "tutar", "maliyet", "kar")

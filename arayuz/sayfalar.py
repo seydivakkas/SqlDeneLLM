@@ -1930,7 +1930,7 @@ def query_lab() -> None:
             model=active_model,
             ollama_url=runtime.DEFAULT_OLLAMA_URL,
             has_followup_context=f_res["is_followup"],
-            konusma_turlari=active_turns,
+            konusma_turlari=active_turns if f_res["is_followup"] else [],
             hucre_eslesmeleri=val_matches,
         )
         st.session_state.pending_gate = gate
@@ -2043,9 +2043,10 @@ def query_lab() -> None:
                             st.rerun()
 
                 cf1, cf2 = st.columns([4, 1])
+                dyn_ph = f"Örn: {opts[0]}" if opts else "Örn: Kullanmak istediğiniz ölçüt, tablo veya dönem"
                 free_ans = cf1.text_input(
                     "Veya serbest metinle netleştirme cevabı yazın",
-                    placeholder="Örn: Ortalama maaşa göre ve sadece aktif çalışanlar için",
+                    placeholder=dyn_ph,
                     key="clarify_free_text",
                 )
                 if cf2.button("✅ Cevabı Uygula", key="clarify_free_btn", width="stretch") and free_ans.strip():

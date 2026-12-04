@@ -186,6 +186,7 @@ def sorgu_hazirla(
         return _paket(hata=ham_kapi.get("reason", ""), kapidan_gelen=ham_kapi)
 
     # 2. Takip sorusu çözümleme (son 3 başarılı tur varsa)
+    is_followup = False
     if conversation_history:
         takip_res = conv_ctx.resolve_followup(
             soru,
@@ -194,6 +195,7 @@ def sorgu_hazirla(
             ollama_url=ollama_url,
             catalog_data=cat,
         )
+        is_followup = bool(takip_res.get("is_followup"))
         resolved_q = str(takip_res.get("resolved_question") or resolved_q).strip()
 
     # 3. Çözümlenmiş soru güvenlik ve belirsizlik denetimi
@@ -203,8 +205,8 @@ def sorgu_hazirla(
         use_llm_fallback=use_llm_ambiguity,
         model=chosen_model,
         ollama_url=ollama_url,
-        has_followup_context=bool(conversation_history),
-        konusma_turlari=conversation_history,
+        has_followup_context=is_followup,
+        konusma_turlari=conversation_history if is_followup else [],
         hucre_eslesmeleri=value_matches,
     )
     if cozum_kapi.get("status") != "OK":

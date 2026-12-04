@@ -106,3 +106,40 @@ def test_zaman_cozumleyici_takvim_kayan_pencere_ve_uc_durumlar() -> None:
     assert by_kay["son 30 gün"]["start"] == "2026-03-02" and by_kay["son 30 gün"]["end"] == "2026-04-01"
     assert by_kay["geçen hafta"]["period_kind"] == "takvim"
     assert by_kay["geçen hafta"]["start"] == "2026-03-23" and by_kay["geçen hafta"]["end"] == "2026-03-30"
+
+
+def test_onceki_konusma_varken_bagimsiz_belirsiz_soru_ve_dinamik_secenekler():
+    """Önceki başarılı tur varken bağımsız 'En iyi müşteriler kimler?' yine netleştirme istemeli ve dinamik seçenek üretmelidir."""
+    cat = runtime.live_catalog()
+    turns = [{"original_question": "2026-04 döneminde ciroya göre ilk 4 müşteriyi göster.", "sql": "SELECT 1;", "status": "CEVAPLANDI"}]
+    f_res = conv_ctx.resolve_followup("En iyi müşteriler kimler?", turns, catalog_data=cat)
+    assert f_res["is_followup"] is False
+
+    gate = runtime.inspect_question(
+        f_res["resolved_question"],
+        catalog_data=cat,
+        use_llm_fallback=False,
+        has_followup_context=f_res["is_followup"],
+        konusma_turlari=turns if f_res["is_followup"] else [],
+    )
+    assert gate["status"] == "NEEDS_CLARIFICATION"
+    assert gate["kategori"] == "metrik"
+    assert "customers" in gate["reason"]
+    opts = gate["clarification_options"]
+    assert any("net_amount" in o for o in opts)
+    assert "kayıt sayısına göre" in opts
+
+    ozel_cat = {
+        "schema": "hastane",
+        "tables": {
+            "hastalar": {"columns": {"hasta_id": {"type": "INTEGER"}, "ad": {"type": "TEXT"}}},
+            "faturalar": {"columns": {"fatura_id": {"type": "INTEGER"}, "hasta_id": {"type": "INTEGER"}, "fatura_tutari": {"type": "NUMERIC"}}},
+        },
+        "foreign_keys": [{"from_table": "faturalar", "from_column": "hasta_id", "to_table": "hastalar", "to_column": "hasta_id"}],
+        "kpis": [],
+        "business_rules": [],
+    }
+    ozel_gate = runtime.inspect_question("En iyi hastalar kimler?", catalog_data=ozel_cat, use_llm_fallback=False)
+    assert ozel_gate["status"] == "NEEDS_CLARIFICATION"
+    assert "hastalar" in ozel_gate["reason"]
+    assert any("fatura_tutari" in o for o in ozel_gate["clarification_options"])
