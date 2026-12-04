@@ -14,18 +14,18 @@ Tamamen yerel çalışan, API anahtarı gerektirmeyen **Türkçe Text-to-SQL**, 
 | RAG-02 | Hybrid Retrieval (BM25 + yerel `multilingual-e5-small` / Trigram + RRF) |
 | RAG-03 | Foreign Key Graph (BFS en kısa JOIN yolu) |
 | RAG-04 | Few-Shot Retrieval (60 soru–SQL örneği) |
-| MeMo | Zorunlu mimari dışında; `E2` modunda LoRA kurumsal bellek |
+| MeMo | Deneysel; `E2` modunda MeMo esinli LoRA kurumsal bellek (adapter yoksa `E1` yoluna düşer) |
 | Çalışma Ortamı | Tamamen yerel (API anahtarı kullanılmaz) |
 
 ## Klasör Yapısı
 
-- `sqldene/` — Ana yapay zekâ ve SQL motoru (`bilgi_tabani.py`, `rag_motoru.py`, `iliski_grafi.py`, `baglam.py`, `baglam_olusturucu/`, `veri_yukleme/`, `veri_setleri.py`, `calisma_zamani.py`, `sonuc_zekasi.py`, `yansima_uretimi.py`, `bellek.py`, `bellek_yonetimi.py`, `degerlendirme.py`)
+- `sqldene/` — Ana yapay zekâ ve SQL motoru (`durum_makinesi.py`, `sorgu_orkestratoru.py`, `hassas_veri.py`, `sizinti_analizi.py`, `bilgi_tabani.py`, `rag_motoru.py`, `iliski_grafi.py`, `baglam.py`, `baglam_olusturucu/`, `veri_yukleme/`, `veri_setleri.py`, `calisma_zamani.py`, `sonuc_zekasi.py`, `yansima_uretimi.py`, `bellek.py`, `bellek_yonetimi.py`, `degerlendirme.py`)
 - `data/` — Bilgi ve eğitim veri setleri (`catalog.json`, `schema_dictionary.json`, `turkish_synonyms.json`, `foreign_keys.json`, `few_shot.jsonl`, `eval.json`, `datasets.json`)
 - `veritabani/` — PostgreSQL 16 başlangıç şeması (`baslangic.sql`)
-- `kiyaslama/` — Sentetik veri üretici, 40 Gold SQL + Python Oracle, 100 Senaryo (`Q001–Q100`), 12 varyant, hata analizi ve raporlama
+- `kiyaslama/` — Sentetik veri üretici, 40 Gold SQL + Python Oracle, 100 Senaryo (`Q001–Q100`), 12 varyant, sızıntı ayrıştırmalı hata analizi ve raporlama
 - `arayuz/` ve `uygulama.py` — 16 sayfalı TRSQL Studio Streamlit arayüzü
-- `tests/` ve `ui_tests/` — Birim ve arayüz kabul testleri
-- `docs/` — Teknik dokümantasyon
+- `tests/` ve `ui_tests/` — Birim, regresyon ve arayüz kabul testleri
+- `docs/` — Teknik dokümantasyon ve PoC denetim raporları (`docs/denetim/NIHAI_POC_KABUL_RAPORU.md`)
 
 ## Kurulum ve Çalıştırma
 
