@@ -117,6 +117,54 @@ def init_state() -> None:
             st.session_state[k] = v
 
 
+def sync_session_isolation(state: Any) -> dict[str, bool]:
+    """Aktif şema, DSN veya model değiştiğinde bayat oturum durumunu izole edip sıfırlar."""
+    schema = str(state.get("active_schema", "lab") or "lab")
+    dsn = str(state.get("active_dsn", "") or "").strip()
+    model = str(state.get("active_model", runtime.DEFAULT_MODEL) or runtime.DEFAULT_MODEL)
+    prev = state.get("_session_isolation_sig")
+    curr = (schema, dsn, model)
+    if prev is None:
+        state["_session_isolation_sig"] = curr
+        return {"scope_reset": False, "model_reset": False}
+
+    prev_schema, prev_dsn, prev_model = prev
+    scope_changed = (schema != prev_schema) or (dsn != prev_dsn)
+    model_changed = model != prev_model
+    state["_session_isolation_sig"] = curr
+
+    if scope_changed:
+        for key in (
+            "pending_sql",
+            "pending_ctx",
+            "pending_gate",
+            "pending_clarification",
+            "last_result",
+            "last_sql",
+            "last_question",
+            "sql_explanation",
+        ):
+            state[key] = None
+        state["conversation_turns"] = []
+        state["last_resolved_question"] = ""
+        return {"scope_reset": True, "model_reset": False}
+
+    if model_changed:
+        for key in ("pending_sql", "pending_ctx", "pending_gate", "sql_explanation"):
+            state[key] = None
+        return {"scope_reset": False, "model_reset": True}
+
+    return {"scope_reset": False, "model_reset": False}
+
+
+def turkce_durum_etiketi(status: str | None) -> str:
+    """Eski veya yeni sorgu durum kodunu Türkçe okunabilir etikete dönüştürür."""
+    from sqldene import durum_makinesi as dm
+
+    durum = dm.turkce_duruma_cevir(status)
+    return f"{durum.value} — {dm.durum_aciklamasi(durum)}"
+
+
 def _active_dsn() -> str | None:
     dsn = str(st.session_state.get("active_dsn", "") or "").strip()
     return dsn or None

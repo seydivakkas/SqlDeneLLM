@@ -6,6 +6,7 @@ import io
 import re
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape as _xml_escape
 
 import pandas as pd
 
@@ -92,17 +93,30 @@ def build_plotly_figure(df: pd.DataFrame, chart_type: str = "auto", title: str =
     return fig
 
 
+def _is_id_like_column(col_name: str) -> bool:
+    low = str(col_name or "").strip().lower()
+    return low == "id" or low.endswith(("_id", "_no", "_kod", "_kodu", "_key"))
+
+
 def analyze_results(
     question: str,
     df: pd.DataFrame,
     sql: str = "",
     schema_name: str = "lab",
+    truncated: bool = False,
+    row_limit: int = 1000,
+    source: str = "POSTGRESQL",
 ) -> dict[str, Any]:
     """Yalnızca gerçek sorgu sonuçlarından türetilen Türkçe özet, KPI ve makuliyet uyarıları üretir."""
     rec_chart = recommend_chart(df)
     warnings: list[str] = []
     summary_lines: list[str] = []
     kpis: list[dict[str, str]] = []
+    is_demo = str(source or "").upper() in {"DEMO_FIXTURE_RO", "SQLITE_DEMO"}
+    is_truncated = bool(truncated or len(df) >= max(1, int(row_limit)))
+
+    if is_demo:
+        warnings.append("Bu sonuç canlı PostgreSQL yerine salt okunur demo referans verisinden üretildi.")
 
     if df.empty:
         warnings.append("Sorgu geçerli çalıştı ancak eşleşen kayıt bulunamadı.")
@@ -112,16 +126,20 @@ def analyze_results(
             "summary_lines": summary_lines,
             "warnings": warnings,
             "kpis": kpis,
+            "data_grounded": True,
+            "source": source,
+            "truncated": False,
         }
 
     row_count = len(df)
-    if row_count >= 1000:
-        warnings.append("Güvenlik sınırı nedeniyle en fazla 1.000 satır getirildi.")
+    if is_truncated:
+        warnings.append(f"Güvenlik sınırı nedeniyle en fazla {format_tr_number(row_limit)} satır getirildi; sonuç kırpılmış olabilir.")
 
     summary_lines.append(f"`{schema_name}` şemasından toplam **{format_tr_number(row_count)}** satır ve **{len(df.columns)}** sütun döndü.")
 
     num_cols, cat_cols = _numeric_and_category_cols(df)
-    for nc in num_cols[:2]:
+    metric_cols = [c for c in num_cols if not _is_id_like_column(c)] or num_cols
+    for nc in metric_cols[:2]:
         series = pd.to_numeric(df[nc], errors="coerce").dropna()
         if series.empty:
             warnings.append(f"`{nc}` sütunundaki tüm değerler boş (NULL).")
@@ -144,9 +162,9 @@ def analyze_results(
                 f"(en düşük: {format_tr_number(min_val)}, en yüksek: {format_tr_number(max_val)})."
             )
 
-    if cat_cols and num_cols and row_count > 1:
+    if cat_cols and metric_cols and row_count > 1:
         c_col = cat_cols[0]
-        n_col = num_cols[0]
+        n_col = metric_cols[0]
         valid_df = df[[c_col, n_col]].dropna()
         if not valid_df.empty:
             top_idx = valid_df[n_col].idxmax()
@@ -162,6 +180,9 @@ def analyze_results(
         "summary_lines": summary_lines,
         "warnings": warnings,
         "kpis": kpis[:4],
+        "data_grounded": True,
+        "source": source,
+        "truncated": is_truncated,
     }
 
 
@@ -209,20 +230,20 @@ def export_pdf_report(
     c_style = ParagraphStyle("TRCode", fontName=font_name, fontSize=8.5, leading=11, textColor=colors.HexColor("#243b55"))
 
     story: list[Any] = [
-        Paragraph(f"TRSQL Studio — Sonuç Raporu ({schema_name})", h_style),
+        Paragraph(_xml_escape(f"TRSQL Studio — Sonuç Raporu ({schema_name})"), h_style),
         Spacer(1, 8),
-        Paragraph(f"<b>Soru:</b> {question or '—'}", b_style),
+        Paragraph(f"<b>Soru:</b> {_xml_escape(str(question or '—'))}", b_style),
         Spacer(1, 6),
     ]
 
     for line in analysis.get("summary_lines", []):
-        clean_line = line.replace("**", "").replace("`", "")
+        clean_line = _xml_escape(str(line).replace("**", "").replace("`", ""))
         story.append(Paragraph(f"• {clean_line}", b_style))
     for warn in analysis.get("warnings", []):
-        story.append(Paragraph(f"Uyarı: {warn}", b_style))
+        story.append(Paragraph(f"Uyarı: {_xml_escape(str(warn))}", b_style))
 
     story.append(Spacer(1, 6))
-    story.append(Paragraph(f"<b>SQL:</b> {sql or '—'}", c_style))
+    story.append(Paragraph(f"<b>SQL:</b> {_xml_escape(str(sql or '—'))}", c_style))
     story.append(Spacer(1, 10))
 
     if not df.empty:

@@ -397,6 +397,35 @@ def retrieve(
     cat = catalog(live_schema)
     schema_name = cat.get("schema", "lab")
     is_custom = bool(cat.get("is_custom_schema") or schema_name != "lab")
+    mode_norm = str(mode or "E1").strip().upper()
+    ns_id = sema_kimligi_uret(cat)
+
+    if mode_norm == "E0":
+        raw_tables = list((cat.get("tables") or {}).keys())
+        ctx = context.build_context(
+            question=question,
+            catalog_data=cat,
+            selected_tables=raw_tables,
+            seed_tables=[],
+            relevant_columns=[],
+            join_plan={"tables": [], "edges": [], "ambiguities": []},
+            business_rules=[],
+            few_shot_examples=[],
+            schema_links=[],
+            temporal_hints=[],
+            value_matches=[],
+            semantic_kpis=[],
+            conversation_history=[],
+            mode="E0",
+            memo_answer=None,
+        )
+        ctx["rag_backend"] = "disabled_e0"
+        ctx["gercek_e5_mi"] = False
+        ctx["e5_uyari"] = ""
+        ctx["sema_kimligi"] = ns_id
+        ctx["e0_isolated"] = True
+        return ctx
+
     engine = hybrid if hybrid is not None else get_hybrid()
     known_tables = set(cat.get("tables", {}).keys())
     v_matches = list(value_matches or [])

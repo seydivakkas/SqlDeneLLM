@@ -69,6 +69,7 @@ def main() -> None:
         if st.session_state.active_model not in models:
             models = [st.session_state.active_model] + models
         st.selectbox("Aktif LLM Modeli (Ollama)", models, key="active_model")
+        pages.sync_session_isolation(st.session_state)
 
         all_labels = [p for _, plist in pages.PAGE_GROUPS for p in plist]
         if st.session_state.page not in all_labels:

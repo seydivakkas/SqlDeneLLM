@@ -50,11 +50,17 @@ def write_reports(report_data: dict[str, Any], out_dir: str | Path) -> dict[str,
         f"- Toplam senaryo: {report_data.get('total_cases', 0)}",
         f"- Veri dağılımı: {report_data.get('distributions', 1)}",
         "",
-        "| Mod | Geçen | Toplam | Başarı (%) |",
-        "| --- | ---: | ---: | ---: |",
+        "| Mod | Geçen | Toplam | Başarı (%) | Temiz (%) | Not |",
+        "| --- | ---: | ---: | ---: | ---: | --- |",
     ]
     for mode, info in report_data.get("modes", {}).items():
-        lines.append(f"| {mode} | {info.get('passed', 0)} | {info.get('total', 0)} | {info.get('accuracy', 0.0) * 100:.1f}% |")
+        clean_acc = info.get("clean_accuracy")
+        clean_str = f"{clean_acc * 100:.1f}%" if clean_acc is not None else "—"
+        note = "E2_MODUNDAN_E1_MODUNA_GECILDI (memo_fallback)" if info.get("memo_fallback") else "—"
+        lines.append(
+            f"| {mode} | {info.get('passed', 0)} | {info.get('total', 0)} | "
+            f"{info.get('accuracy', 0.0) * 100:.1f}% | {clean_str} | {note} |"
+        )
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     svg_path.write_text(_svg_accuracy(report_data.get("modes", {})), encoding="utf-8")

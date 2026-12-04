@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from kiyaslama import senaryolar_40 as cases, veri_ureticisi as data_factory, tani as diagnostics, rapor as report
-from sqldene import calisma_zamani as runtime
+from sqldene import bellek as memory, calisma_zamani as runtime, sizinti_analizi as leakage
 from sqldene.veri_yukleme import yukleyici as loader
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -51,6 +51,9 @@ def main(
     """Sentetik veri üzerinde E0/E1/E2 deneylerini çalıştırır (Oracle ile aynı veride yürütür)."""
     dataset = data_factory.generate(seed=42, scale=scale)
     all_cases = cases.cases()
+    leak_report = leakage.benchmark_sizinti_raporu(cases=all_cases)
+    overlap_ids = set(leak_report.get("cakisan_id_listesi") or [])
+    memo_info = memory.durum_ozeti(schema_name="lab")
     summary_modes: dict[str, Any] = {}
     all_records: list[dict[str, Any]] = []
 
@@ -64,7 +67,20 @@ def main(
         cat = runtime.live_catalog(dsn=dsn, schema="lab")
         for mode in modes:
             passed = 0
+            clean_passed = 0
+            clean_total = 0
+            overlap_passed = 0
+            overlap_total = 0
+            mode_up = str(mode or "E1").upper()
+            memo_fallback = mode_up == "E2" and not bool(memo_info.get("ready"))
+
             for item in all_cases:
+                is_clean = item["id"] not in overlap_ids
+                if is_clean:
+                    clean_total += 1
+                else:
+                    overlap_total += 1
+
                 oracle_rows = cases.expected(item["id"], dataset)
                 gen = runtime.generate_checked(
                     item["question"],
@@ -78,6 +94,7 @@ def main(
                     all_records.append({
                         "mode": mode,
                         "id": item["id"],
+                        "clean_case": is_clean,
                         "status": "FAIL",
                         "error_category": cat_err,
                     })
@@ -92,14 +109,25 @@ def main(
                 except Exception as exc:
                     ok = False
                     cat_err = diagnostics.category("execute", str(exc))
-                    all_records.append({"mode": mode, "id": item["id"], "status": "FAIL", "error_category": cat_err})
+                    all_records.append({
+                        "mode": mode,
+                        "id": item["id"],
+                        "clean_case": is_clean,
+                        "status": "FAIL",
+                        "error_category": cat_err,
+                    })
                     continue
 
                 if ok:
                     passed += 1
+                    if is_clean:
+                        clean_passed += 1
+                    else:
+                        overlap_passed += 1
                 all_records.append({
                     "mode": mode,
                     "id": item["id"],
+                    "clean_case": is_clean,
                     "status": "PASS" if ok else "FAIL",
                     "error_category": None if ok else "semantic_mismatch",
                 })
@@ -108,6 +136,14 @@ def main(
                 "passed": passed,
                 "total": len(all_cases),
                 "accuracy": round(passed / max(1, len(all_cases)), 4),
+                "clean_passed": clean_passed,
+                "clean_total": clean_total,
+                "clean_accuracy": round(clean_passed / max(1, clean_total), 4),
+                "overlap_passed": overlap_passed,
+                "overlap_total": overlap_total,
+                "overlap_accuracy": round(overlap_passed / max(1, overlap_total), 4),
+                "memo_fallback": memo_fallback,
+                "memo_status": memo_info.get("memo_status") if mode_up == "E2" else None,
             }
     finally:
         if pg_live and restore_demo_after:
@@ -121,6 +157,11 @@ def main(
         "distributions": 2,
         "model": model or runtime.DEFAULT_MODEL,
         "data_source": "POSTGRESQL_SYNCED" if pg_live else "SQLITE_RO_SYNCED",
+        "leakage_summary": {
+            "temiz_sayisi": leak_report.get("temiz_sayisi", 0),
+            "cakisan_sayisi": leak_report.get("cakisan_sayisi", 0),
+        },
+        "memo_status": memo_info.get("memo_status"),
         "modes": summary_modes,
         "records": all_records,
     }
