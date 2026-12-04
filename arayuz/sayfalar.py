@@ -1496,7 +1496,7 @@ def _render_context_panel(ctx: dict[str, Any], key_prefix: str, catalog_data: di
     if ctx.get("conflicts"):
         st.warning(f"CB07 çelişki/uyarı: {ctx['conflicts']}")
 
-    tabs = st.tabs(["Prompt", "Tablolar & JOIN", "İş Kuralları", "Few-Shot", "Kavram Eşleme", "CB01–CB12 İzi"])
+    tabs = st.tabs(["Prompt", "Tablolar & JOIN", "🕸️ Bilgi Grafı", "İş Kuralları", "Few-Shot", "Kavram Eşleme", "CB01–CB12 İzi"])
     with tabs[0]:
         st.caption("Sistem mesajı")
         st.code(ctx.get("system_prompt", ""), language="text")
@@ -1521,13 +1521,28 @@ def _render_context_panel(ctx: dict[str, Any], key_prefix: str, catalog_data: di
                 hide_index=True,
             )
     with tabs[2]:
+        gr = ctx.get("graph_rag") or {}
+        if gr.get("enabled"):
+            gc1, gc2, gc3 = st.columns(3)
+            gc1.metric("Graf Düğümü", gr.get("node_count", 0))
+            gc2.metric("Graf Kenarı", gr.get("edge_count", 0))
+            gc3.metric("Yayılım Süresi", f"{gr.get('duration_ms', 0)} ms")
+            if gr.get("top_nodes"):
+                st.write("**Etkin Alt-Graf Düğüm Skorları (PPR):**")
+                st.dataframe(pd.DataFrame(gr["top_nodes"]), width="stretch", hide_index=True)
+            if gr.get("subgraph_edges"):
+                st.write("**Etkin Alt-Graf Kenarları:**")
+                st.dataframe(pd.DataFrame(gr["subgraph_edges"]), width="stretch", hide_index=True)
+        else:
+            st.caption("Bilgi Grafı bu modda devre dışı (E0 modu veya Graph RAG kapalı).")
+    with tabs[3]:
         rules = ctx.get("business_rules", [])
         if rules:
             for r in rules:
                 st.markdown(f"- {r}")
         else:
             st.caption("İş kuralı kullanılmadı (E0 modu).")
-    with tabs[3]:
+    with tabs[4]:
         shots = ctx.get("few_shot_examples", [])
         if shots:
             for ex in shots:
@@ -1535,13 +1550,13 @@ def _render_context_panel(ctx: dict[str, Any], key_prefix: str, catalog_data: di
                 st.code(ex.get("sql", ""), language="sql")
         else:
             st.caption("Few-shot örnek kullanılmadı (E0 modu).")
-    with tabs[4]:
+    with tabs[5]:
         links = ctx.get("schema_links", [])
         if links:
             st.dataframe(pd.DataFrame(links), width="stretch", hide_index=True)
         else:
             st.caption("Eşleşen Türkçe kavram yok.")
-    with tabs[5]:
+    with tabs[6]:
         st.dataframe(pd.DataFrame(ctx.get("cb_trace", [])), width="stretch", hide_index=True)
 
 

@@ -1105,12 +1105,21 @@ def generate(
     router_override: str = "auto",
     value_matches: list[dict[str, Any]] | None = None,
     conversation_history: list[dict[str, Any]] | None = None,
+    use_graph_rag: bool = True,
 ) -> dict[str, Any]:
     """RAG bağlamını, Hibrit Mod Yönlendiricisini ve gerekiyorsa MeMo yanıtını hazırlayıp SQL üretir."""
     cat = catalog_data or live_catalog()
     schema_name = cat.get("schema", "lab")
     resolved_memo = memo_answer
-    if mode == "E2" and resolved_memo is None:
+    mode_up = str(mode or "E1").strip().upper()
+    if mode_up == "E1_NO_GRAPH":
+        rag_mode, eff_graph = "E1", False
+    elif mode_up == "E1_GRAPH":
+        rag_mode, eff_graph = "E1", True
+    else:
+        rag_mode, eff_graph = mode_up, use_graph_rag
+
+    if rag_mode == "E2" and resolved_memo is None:
         m_res = memory.recall(question, schema_name=schema_name)
         resolved_memo = m_res.get("answer") or None
 
@@ -1118,10 +1127,11 @@ def generate(
         question=question,
         live_schema=cat,
         hybrid=hybrid,
-        mode=mode,
+        mode=rag_mode,
         memo_answer=resolved_memo,
         value_matches=value_matches,
         conversation_history=conversation_history,
+        use_graph_rag=eff_graph,
     )
     ctx_val = ctx.get("validation") or {"valid": True}
     if not ctx_val.get("valid", True):

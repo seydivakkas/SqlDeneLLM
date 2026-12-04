@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from sqldene import iliski_grafi as fk_graph, bilgi_tabani as knowledge, profiller as profiles, zaman_cozumleyici as temporal
+from sqldene import bilgi_grafi as kg, iliski_grafi as fk_graph, bilgi_tabani as knowledge, profiller as profiles, zaman_cozumleyici as temporal
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_E5_DIR = ROOT_DIR / "models" / "multilingual-e5-small"
@@ -334,11 +334,18 @@ class Hybrid:
         return len(keys)
 
 
+_GRAPH_CACHE: dict[str, kg.BilgiGrafi] = {}
+
+
 def invalidate_schema_cache(schema_name: str) -> int:
-    """Paylaşımlı Hybrid önbelleğindeki ilgili şema girişlerini anında temizler."""
+    """Paylaşımlı Hybrid ve Bilgi Grafı önbelleklerindeki ilgili şema girişlerini anında temizler."""
+    ns = schema_name or "default"
+    g_keys = [k for k in _GRAPH_CACHE if k == ns or k.startswith(f"{ns}:")]
+    for gk in g_keys:
+        del _GRAPH_CACHE[gk]
     if _SHARED_HYBRID is None:
-        return 0
-    return _SHARED_HYBRID.clear_namespace(schema_name)
+        return len(g_keys)
+    return _SHARED_HYBRID.clear_namespace(schema_name) + len(g_keys)
 
 
 def graph_expand(selected_tables: list[str], fks: list[dict[str, str]]) -> dict[str, Any]:
@@ -390,6 +397,7 @@ def retrieve(
     memo_answer: str | None = None,
     value_matches: list[dict[str, Any]] | None = None,
     conversation_history: list[dict[str, Any]] | None = None,
+    use_graph_rag: bool = True,
 ) -> dict[str, Any]:
     """7 adımlı dinamik RAG sürecini (RAG-01..RAG-04) çalıştırır ve Context Builder 2.0 üzerinden bağlam üretir."""
     from sqldene import baglam as context
@@ -424,6 +432,7 @@ def retrieve(
         ctx["e5_uyari"] = ""
         ctx["sema_kimligi"] = ns_id
         ctx["e0_isolated"] = True
+        ctx["graph_rag"] = {"enabled": False}
         return ctx
 
     engine = hybrid if hybrid is not None else get_hybrid()
@@ -489,7 +498,46 @@ def retrieve(
     join_plan = graph_expand(selected_tables, cat.get("foreign_keys", []))
     final_tables = list(dict.fromkeys(selected_tables + join_plan.get("tables", [])))
 
-    # 5. En fazla 3 ilgili iş kuralını seç (özel şema ise profil kurallarından)
+    # 4b. Graph RAG: Çok-tipli Bilgi Grafı üzerinden PPR yayılımı ile bağlı kural/KPI/örnek skorları
+    _INACTIVE_STAGES = {"ONERILDI", "GUVENLIK_DOGRULANDI", "CALISTIRMA_DOGRULANDI", "ANLAMSAL_INCELEME", "ONAYLANDI"}
+    raw_shots = (
+        cat.get("few_shots") or profiles.synthesize_few_shots(schema_name, cat)
+        if is_custom
+        else knowledge.few_shots()
+    )
+    source_shots = [
+        fs for fs in raw_shots
+        if str(fs.get("lifecycle_status") or "AKTIF").upper() not in _INACTIVE_STAGES
+    ]
+    ns_id = sema_kimligi_uret(cat)
+    graph_res: dict[str, Any] = {"enabled": False}
+    if use_graph_rag:
+        g_key = f"{schema_name}:{ns_id}"
+        graph_obj = _GRAPH_CACHE.get(g_key)
+        if graph_obj is None:
+            graph_obj = kg.graf_olustur(cat, synonyms=syn_items, few_shots=source_shots)
+            if len(_GRAPH_CACHE) >= 32:
+                del _GRAPH_CACHE[next(iter(_GRAPH_CACHE))]
+            _GRAPH_CACHE[g_key] = graph_obj
+
+        seed_weights: dict[str, float] = {}
+        for stbl in seed_tables:
+            seed_weights[f"table:{stbl}"] = seed_weights.get(f"table:{stbl}", 0.0) + 1.0
+        for col in ranked_cols[:6]:
+            ck = f"column:{col['table']}.{col['column']}"
+            seed_weights[ck] = seed_weights.get(ck, 0.0) + max(0.25, float(col.get("rrf", 0.02)) * 20.0)
+        for lnk in links[:6]:
+            sk = f"synonym:{str(lnk.get('phrase', '')).strip().lower()}"
+            if sk in graph_obj.nodes:
+                seed_weights[sk] = seed_weights.get(sk, 0.0) + 0.7
+        if not seed_weights:
+            for ftbl in final_tables[:3]:
+                seed_weights[f"table:{ftbl}"] = 0.8
+
+        yayilim_out = graph_obj.yayilim(seed_weights)
+        graph_res = {"enabled": True, **yayilim_out}
+
+    # 5. En fazla 3 ilgili iş kuralını seç (özel şema ise profil kurallarından + Graph RAG skoru)
     rule_docs = [
         {
             **r,
@@ -497,9 +545,20 @@ def retrieve(
         }
         for r in cat.get("business_rules", [])
     ]
-    selected_rules = engine.rank(expanded_q, rule_docs, top_k=top_k_rules, namespace=schema_name) if rule_docs else []
+    if rule_docs:
+        scored_rules = engine.scores(expanded_q, rule_docs, namespace=schema_name)
+        r_map = graph_res.get("rule_scores") or {}
+        if graph_res.get("enabled") and r_map:
+            for r in scored_rules:
+                g_sc = float(r_map.get(str(r.get("id", "")), 0.0))
+                r["graph_score"] = round(g_sc, 5)
+                r["rrf"] = round(float(r.get("rrf", 0.0)) + 0.025 * g_sc, 6)
+            scored_rules.sort(key=lambda x: (-x["rrf"], -x["bm25"], -x["vector"]))
+        selected_rules = scored_rules[:top_k_rules]
+    else:
+        selected_rules = []
 
-    # 5b. Onaylı Semantik KPI'ları Hybrid Retrieval ile seç ve ilgili tabloları garantiye al
+    # 5b. Onaylı Semantik KPI'ları Hybrid Retrieval + Graph RAG ile seç ve ilgili tabloları garantiye al
     approved_kpis = [k for k in cat.get("kpis", []) if k.get("approved")]
     kpi_docs = [
         {
@@ -508,8 +567,22 @@ def retrieve(
         }
         for k in approved_kpis
     ]
-    selected_kpis = engine.rank(expanded_q, kpi_docs, top_k=3, namespace=schema_name) if kpi_docs else []
-    selected_kpis = [k for k in selected_kpis if k.get("bm25", 0) > 0 or k.get("vector", 0) >= 0.68][:3]
+    if kpi_docs:
+        scored_kpis = engine.scores(expanded_q, kpi_docs, namespace=schema_name)
+        k_map = graph_res.get("kpi_scores") or {}
+        if graph_res.get("enabled") and k_map:
+            for k in scored_kpis:
+                kid = str(k.get("id") or k.get("name") or "")
+                g_sc = float(k_map.get(kid, 0.0))
+                k["graph_score"] = round(g_sc, 5)
+                k["rrf"] = round(float(k.get("rrf", 0.0)) + 0.03 * g_sc, 6)
+            scored_kpis.sort(key=lambda x: (-x["rrf"], -x["bm25"], -x["vector"]))
+        selected_kpis = [
+            k for k in scored_kpis
+            if k.get("bm25", 0) > 0 or k.get("vector", 0) >= 0.68 or k.get("graph_score", 0) >= 0.03
+        ][:3]
+    else:
+        selected_kpis = []
     kpi_added = False
     for kpi in selected_kpis:
         for kt in kpi.get("tables", []):
@@ -521,16 +594,6 @@ def retrieve(
         final_tables = list(dict.fromkeys(final_tables + join_plan.get("tables", [])))
 
     # 6. RAG-04: Yalnızca AKTIF (veya yaşam döngüsü alanı olmayan yerleşik) örnekleri seç
-    _INACTIVE_STAGES = {"ONERILDI", "GUVENLIK_DOGRULANDI", "CALISTIRMA_DOGRULANDI", "ANLAMSAL_INCELEME", "ONAYLANDI"}
-    raw_shots = (
-        cat.get("few_shots") or profiles.synthesize_few_shots(schema_name, cat)
-        if is_custom
-        else knowledge.few_shots()
-    )
-    source_shots = [
-        fs for fs in raw_shots
-        if str(fs.get("lifecycle_status") or "AKTIF").upper() not in _INACTIVE_STAGES
-    ]
     shot_docs = [
         {
             **fs,
@@ -539,8 +602,18 @@ def retrieve(
         for fs in source_shots
         if knowledge.normalized(fs.get("question", "")) != q_norm
     ]
-    ns_id = sema_kimligi_uret(cat)
-    selected_shots = engine.rank(expanded_q, shot_docs, top_k=top_k_shots, namespace=ns_id) if shot_docs else []
+    if shot_docs:
+        scored_shots = engine.scores(expanded_q, shot_docs, namespace=ns_id)
+        f_map = graph_res.get("fewshot_scores") or {}
+        if graph_res.get("enabled") and f_map:
+            for fs in scored_shots:
+                g_sc = float(f_map.get(str(fs.get("id", "")), 0.0))
+                fs["graph_score"] = round(g_sc, 5)
+                fs["rrf"] = round(float(fs.get("rrf", 0.0)) + 0.02 * g_sc, 6)
+            scored_shots.sort(key=lambda x: (-x["rrf"], -x["bm25"], -x["vector"]))
+        selected_shots = scored_shots[:top_k_shots]
+    else:
+        selected_shots = []
 
     # 7. Bilgileri context.py (Context Builder 2.0) aracılığıyla bağlam haline getir
     ctx = context.build_context(
@@ -567,4 +640,5 @@ def retrieve(
         else "Yerel E5 modeli yüklü değil; trigram demo sıralaması kullanılıyor."
     )
     ctx["sema_kimligi"] = ns_id
+    ctx["graph_rag"] = graph_res
     return ctx
