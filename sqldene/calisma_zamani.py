@@ -1483,9 +1483,17 @@ def _populate_sqlite_db(conn: sqlite3.Connection, data: dict[str, list[dict[str,
     conn.commit()
 
 
-def execute_demo_sqlite(sql: str, fixture: dict[str, list[dict[str, Any]]] | None = None) -> dict[str, Any]:
+def execute_demo_sqlite(
+    sql: str,
+    fixture: dict[str, list[dict[str, Any]]] | None = None,
+    row_limit: int = 1000,
+) -> dict[str, Any]:
     """Gömülü DEMO_FIXTURE üzerinde mode=ro salt okunur SQLite sandbox ile sorgu yürütür."""
+    import time
+
+    t0 = time.perf_counter()
     data = fixture or DEMO_FIXTURE
+    limit = max(1, int(row_limit))
     with tempfile.TemporaryDirectory() as tmpdir:
         db_file = Path(tmpdir) / "sandbox.sqlite"
         writer = sqlite3.connect(str(db_file))
@@ -1503,13 +1511,23 @@ def execute_demo_sqlite(sql: str, fixture: dict[str, list[dict[str, Any]]] | Non
             _install_sqlite_timeout(conn)
             sqlite_sql = _to_sqlite_sql(sql)
             cur = conn.execute(sqlite_sql)
-            cols = [d[0] for d in cur.description] if cur.description else []
-            rows = [list(r) for r in cur.fetchmany(1000)]
+            try:
+                cols = [d[0] for d in cur.description] if cur.description else []
+                fetched = [list(r) for r in cur.fetchmany(limit + 1)]
+            finally:
+                cur.close()
+            truncated = len(fetched) > limit
+            rows = fetched[:limit]
+            duration_ms = max(0, int((time.perf_counter() - t0) * 1000))
+            status = "NO_DATA" if not rows else ("RESULT_TRUNCATED" if truncated else "ANSWERED")
             return {
-                "status": "NO_DATA" if not rows else "ANSWERED",
+                "status": status,
                 "columns": cols,
                 "rows": rows,
                 "row_count": len(rows),
+                "truncated": truncated,
+                "row_limit": limit,
+                "duration_ms": duration_ms,
                 "source": "DEMO_FIXTURE_RO",
             }
         finally:
@@ -1585,6 +1603,8 @@ def execute(
     dsn: str | None = None,
     allow_demo: bool = False,
     catalog_data: dict[str, Any] | None = None,
+    row_limit: int = 1000,
+    timeout_ms: int = 5000,
 ) -> dict[str, Any]:
     """Doğrulanmış SQL sorgusunu PostgreSQL (salt okunur, 5s zaman sınırı, 1000 satır) veya Demo yedeğinde çalıştırır.
 
@@ -1593,6 +1613,12 @@ def execute(
     yükseltilir; aksi hâlde PostgreSQL'de hatalı olan bir sorgu SQLite'ın esnek kurallarıyla
     "cevaplanmış" gibi görünürdü.
     """
+    import time
+
+    limit = max(1, int(row_limit))
+    t_ms = max(100, int(timeout_ms))
+    t0 = time.perf_counter()
+
     val = validate(sql, catalog_data)
     if not val["valid"]:
         return {
@@ -1601,6 +1627,9 @@ def execute(
             "columns": [],
             "rows": [],
             "row_count": 0,
+            "truncated": False,
+            "row_limit": limit,
+            "duration_ms": 0,
             "source": "VALIDATOR",
         }
 
@@ -1610,7 +1639,7 @@ def execute(
         conn = psycopg.connect(dsn or DEFAULT_DSN, connect_timeout=2)
     except Exception as exc:
         if allow_demo:
-            res = execute_demo_sqlite(sql)
+            res = execute_demo_sqlite(sql, row_limit=limit)
             res["fallback_reason"] = f"PostgreSQL bağlantısı kurulamadı: {exc}"
             return res
         raise DatabaseUnavailableError(f"PostgreSQL bağlantı hatası: {exc}") from exc
@@ -1619,15 +1648,22 @@ def execute(
         with conn:
             conn.read_only = True
             with conn.cursor() as cur:
-                cur.execute("SET LOCAL statement_timeout = '5000ms';")
+                cur.execute(f"SET LOCAL statement_timeout = '{t_ms}ms';")
                 cur.execute(sql)
                 cols = [d.name for d in cur.description] if cur.description else []
-                rows = [list(r) for r in cur.fetchmany(1000)]
+                fetched = [list(r) for r in cur.fetchmany(limit + 1)]
+                truncated = len(fetched) > limit
+                rows = fetched[:limit]
+                duration_ms = max(0, int((time.perf_counter() - t0) * 1000))
+                status = "NO_DATA" if not rows else ("RESULT_TRUNCATED" if truncated else "ANSWERED")
                 return {
-                    "status": "NO_DATA" if not rows else "ANSWERED",
+                    "status": status,
                     "columns": cols,
                     "rows": rows,
                     "row_count": len(rows),
+                    "truncated": truncated,
+                    "row_limit": limit,
+                    "duration_ms": duration_ms,
                     "source": "POSTGRESQL",
                 }
     except Exception as exc:
@@ -1734,9 +1770,9 @@ def search_cell_values(
 def explain_cost_check(
     sql: str,
     dsn: str | None = None,
-    max_cost: float = 100000.0,
+    max_cost: float = 10000.0,
 ) -> dict[str, Any]:
-    """Çalıştırma öncesinde PostgreSQL EXPLAIN (FORMAT JSON) ile tahmini maliyet ve plan denetimi yapar."""
+    """Çalıştırma öncesinde PostgreSQL EXPLAIN (FORMAT JSON) ile fail-closed maliyet ve plan denetimi yapar."""
     try:
         import psycopg
 
@@ -1750,21 +1786,27 @@ def explain_cost_check(
                 total_cost = float(plan_root.get("Total Cost", 0.0))
                 plan_rows = int(plan_root.get("Plan Rows", 0))
                 node_type = str(plan_root.get("Node Type", "Plan"))
-                ok = total_cost <= max_cost
+                over_limit = total_cost > max_cost
+                ok = not over_limit
                 return {
                     "checked": True,
                     "ok": ok,
+                    "over_limit": over_limit,
+                    "status": "MALIYET_SINIRI_ASILDI" if over_limit else "OK",
                     "total_cost": round(total_cost, 2),
                     "plan_rows": plan_rows,
                     "node_type": node_type,
                     "warning": None if ok else f"Tahmini sorgu maliyeti ({total_cost:.1f}) üst sınırı ({max_cost:.0f}) aşıyor.",
+                    "error": None if ok else f"Tahmini sorgu maliyeti ({total_cost:.1f}) üst sınırı ({max_cost:.0f}) aşıyor.",
                 }
     except Exception as exc:
         return {
             "checked": False,
-            "ok": True,
+            "ok": False,
+            "over_limit": False,
+            "status": "SORGU_PLANI_BASARISIZ",
             "total_cost": None,
             "plan_rows": None,
             "node_type": None,
-            "error": str(exc),
+            "error": f"EXPLAIN çalıştırılamadı: {exc}",
         }

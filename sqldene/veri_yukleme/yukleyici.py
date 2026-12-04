@@ -203,6 +203,26 @@ def _read_delimited(raw_bytes: bytes, forced_sep: str | None = None) -> pd.DataF
     return df
 
 
+def _dedupe_columns(raw_cols: Any) -> list[str]:
+    """Sütun adlarını temizler ve yinelenen adlara (_2, _3) soneki ekleyerek benzersizleştirir."""
+    seen: dict[str, int] = {}
+    out: list[str] = []
+    for i, c in enumerate(raw_cols):
+        base = sanitize_identifier(c, fallback=f"col_{i}")
+        count = seen.get(base, 0) + 1
+        seen[base] = count
+        if count == 1:
+            out.append(base)
+        else:
+            candidate = f"{base[:50]}_{count}"
+            while candidate in seen:
+                count += 1
+                candidate = f"{base[:50]}_{count}"
+            seen[candidate] = 1
+            out.append(candidate)
+    return out
+
+
 def parse_uploaded_tables(filename: str, raw_bytes: bytes) -> dict[str, pd.DataFrame]:
     """Yüklenen CSV, TSV, çok sekmeli Excel (.xlsx) veya JSON dosyasını {tablo_adı: DataFrame} sözlüğüne çevirir."""
     stem = Path(filename).stem
@@ -212,11 +232,11 @@ def parse_uploaded_tables(filename: str, raw_bytes: bytes) -> dict[str, pd.DataF
 
     if ext == ".csv":
         df = _read_delimited(raw_bytes)
-        df.columns = [sanitize_identifier(c, fallback=f"col_{i}") for i, c in enumerate(df.columns)]
+        df.columns = _dedupe_columns(df.columns)
         out[base_name] = df
     elif ext == ".tsv":
         df = _read_delimited(raw_bytes, forced_sep="\t")
-        df.columns = [sanitize_identifier(c, fallback=f"col_{i}") for i, c in enumerate(df.columns)]
+        df.columns = _dedupe_columns(df.columns)
         out[base_name] = df
     elif ext == ".xlsx":
         sheets = pd.read_excel(io.BytesIO(raw_bytes), sheet_name=None)
@@ -225,7 +245,7 @@ def parse_uploaded_tables(filename: str, raw_bytes: bytes) -> dict[str, pd.DataF
             raise ValueError("Excel dosyasında okunabilir sayfa bulunamadı.")
         if len(non_empty) == 1:
             _, df = non_empty[0]
-            df.columns = [sanitize_identifier(c, fallback=f"col_{i}") for i, c in enumerate(df.columns)]
+            df.columns = _dedupe_columns(df.columns)
             out[base_name] = df
         else:
             for idx, (sname, df) in enumerate(non_empty, start=1):
@@ -234,11 +254,11 @@ def parse_uploaded_tables(filename: str, raw_bytes: bytes) -> dict[str, pd.DataF
                     tname = sanitize_identifier(f"{base_name}_{clean_sheet}", fallback=f"{base_name}_{idx}")
                 else:
                     tname = clean_sheet
-                df.columns = [sanitize_identifier(c, fallback=f"col_{i}") for i, c in enumerate(df.columns)]
+                df.columns = _dedupe_columns(df.columns)
                 out[tname] = df
     elif ext == ".json":
         df = pd.read_json(io.BytesIO(raw_bytes))
-        df.columns = [sanitize_identifier(c, fallback=f"col_{i}") for i, c in enumerate(df.columns)]
+        df.columns = _dedupe_columns(df.columns)
         out[base_name] = df
     else:
         raise ValueError(f"Desteklenmeyen dosya uzantısı: {ext}")
@@ -589,6 +609,7 @@ def load_dataframes_to_postgres(
     approved_fks: list[dict[str, str]] | None = None,
     column_type_overrides: dict[Any, Any] | None = None,
     pk_overrides: dict[str, str | None] | None = None,
+    load_mode: str = "yenile",
 ) -> dict[str, Any]:
     """Verilen DataFrame sözlüğünü yeni/hedef PostgreSQL şemasına tablo ve onaylı FK olarak yükler."""
     import psycopg
@@ -599,9 +620,14 @@ def load_dataframes_to_postgres(
         raise ValueError(f"Sistem şeması üzerine yazılamaz: {safe_schema}")
     if not tables:
         raise ValueError("Yüklenecek en az bir tablo gerekir.")
+    mode_norm = str(load_mode or "yenile").strip().lower()
+    if mode_norm not in {"yenile", "yeni", "ekle"}:
+        raise ValueError(f"Desteklenmeyen yükleme modu: {load_mode} (yenile, yeni, ekle)")
 
     fks = list(approved_fks) if approved_fks is not None else detect_foreign_keys(tables, pk_overrides=pk_overrides)
     summary_tables: list[dict[str, Any]] = []
+    applied_fks: list[dict[str, str]] = []
+    failed_fks: list[dict[str, Any]] = []
 
     with psycopg.connect(dsn or DEFAULT_ADMIN_DSN, connect_timeout=5) as conn:
         with conn.cursor() as cur:
@@ -614,13 +640,19 @@ def load_dataframes_to_postgres(
             )
             for tname in ordered_names:
                 df = tables[tname].copy()
+                df.columns = _dedupe_columns(df.columns)
                 safe_table = sanitize_identifier(tname)
+
                 cur.execute(
-                    psql.SQL("DROP TABLE IF EXISTS {}.{} CASCADE").format(
-                        psql.Identifier(safe_schema),
-                        psql.Identifier(safe_table),
-                    )
+                    """
+                    SELECT 1 FROM information_schema.tables
+                    WHERE table_schema = %s AND table_name = %s
+                    """,
+                    (safe_schema, safe_table),
                 )
+                table_exists = cur.fetchone() is not None
+                if mode_norm == "yeni" and table_exists:
+                    raise ValueError(f"Tablo zaten mevcut ('yeni' modda üzerine yazılamaz): {safe_schema}.{safe_table}")
 
                 overridden_pk, pk_cols = _resolve_pk_override(pk_overrides, safe_table, df)
                 if not overridden_pk:
@@ -643,13 +675,21 @@ def load_dataframes_to_postgres(
                     pk_idents = psql.SQL(", ").join(psql.Identifier(c) for c in pk_cols)
                     col_defs.append(psql.SQL("PRIMARY KEY ({})").format(pk_idents))
 
-                cur.execute(
-                    psql.SQL("CREATE TABLE {}.{} ({})").format(
-                        psql.Identifier(safe_schema),
-                        psql.Identifier(safe_table),
-                        psql.SQL(", ").join(col_defs),
+                if mode_norm == "yenile":
+                    cur.execute(
+                        psql.SQL("DROP TABLE IF EXISTS {}.{} CASCADE").format(
+                            psql.Identifier(safe_schema),
+                            psql.Identifier(safe_table),
+                        )
                     )
-                )
+                if mode_norm != "ekle" or not table_exists:
+                    cur.execute(
+                        psql.SQL("CREATE TABLE {}.{} ({})").format(
+                            psql.Identifier(safe_schema),
+                            psql.Identifier(safe_table),
+                            psql.SQL(", ").join(col_defs),
+                        )
+                    )
 
                 if not df.empty:
                     cols_sql = psql.SQL(", ").join(psql.Identifier(c) for c in df.columns)
@@ -679,32 +719,34 @@ def load_dataframes_to_postgres(
                     "primary_key": pk_cols[0] if len(pk_cols) == 1 else (pk_cols if pk_cols else None),
                 })
 
-            # Tespit edilen Foreign Key kısıtlarını ekle (tekil ve bileşik FK destekli)
-            applied_fks = []
+            # Tespit edilen Foreign Key kısıtlarını SAVEPOINT içinde ekle (tekil ve bileşik FK destekli)
             for fk in fks:
                 from_cols, to_cols = _fk_column_lists(fk)
                 if not from_cols or len(from_cols) != len(to_cols):
+                    failed_fks.append({"fk": fk, "error": "Kaynak ve hedef sütun sayıları eşleşmiyor."})
                     continue
                 cname = sanitize_identifier(f"fk_{fk['from_table']}_{'_'.join(from_cols)}")
                 from_idents = psql.SQL(", ").join(psql.Identifier(c) for c in from_cols)
                 to_idents = psql.SQL(", ").join(psql.Identifier(c) for c in to_cols)
                 try:
-                    cur.execute(
-                        psql.SQL(
-                            "ALTER TABLE {}.{} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {}.{} ({})"
-                        ).format(
-                            psql.Identifier(safe_schema),
-                            psql.Identifier(fk["from_table"]),
-                            psql.Identifier(cname),
-                            from_idents,
-                            psql.Identifier(safe_schema),
-                            psql.Identifier(fk["to_table"]),
-                            to_idents,
+                    with conn.transaction():
+                        cur.execute(
+                            psql.SQL(
+                                "ALTER TABLE {}.{} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {}.{} ({})"
+                            ).format(
+                                psql.Identifier(safe_schema),
+                                psql.Identifier(fk["from_table"]),
+                                psql.Identifier(cname),
+                                from_idents,
+                                psql.Identifier(safe_schema),
+                                psql.Identifier(fk["to_table"]),
+                                to_idents,
+                            )
                         )
-                    )
                     applied_fks.append(fk)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    err_line = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+                    failed_fks.append({"fk": fk, "error": err_line})
 
             # Salt okunur sqldene_reader rolü varsa SELECT yetkisi ver (dış PG veritabanlarında olmayabilir)
             cur.execute("SELECT 1 FROM pg_roles WHERE rolname = 'sqldene_reader';")
@@ -726,10 +768,20 @@ def load_dataframes_to_postgres(
     except Exception:
         pass
 
+    try:
+        from sqldene import rag_motoru
+
+        rag_motoru.invalidate_schema_cache(safe_schema)
+    except Exception:
+        pass
+
     return {
         "schema": safe_schema,
         "tables": summary_tables,
         "foreign_keys": applied_fks,
+        "failed_fks": failed_fks,
+        "integrity_ok": len(failed_fks) == 0,
+        "load_mode": mode_norm,
     }
 
 

@@ -43,6 +43,22 @@ def sema_parmak_izi_uret(catalog_data: dict[str, Any] | None) -> str:
     return "SCM-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
 
 
+def onay_parmak_izi(
+    sql: str,
+    sorgu_id: str,
+    baglanti_kimligi: str,
+    sema_surumu: str,
+) -> str:
+    """Onaylanan SQL, sorgu kimliği, bağlantı ve şema sürümünü bağlayan parmak izi üretir."""
+    payload = "|".join([
+        " ".join(str(sql or "").split()),
+        str(sorgu_id or ""),
+        str(baglanti_kimligi or ""),
+        str(sema_surumu or ""),
+    ])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
 def _sonuc_paketi(
     *,
     izleyici: dm.SorguDurumIzleyici,
@@ -200,10 +216,15 @@ def sorgu_hazirla(
 
     # 4. MeMo (deneysel) ve RAG-01..04 + Context Builder 2.0
     resolved_memo = memo_answer
+    memo_fallback: str | None = None
     if mode == "E2" and resolved_memo is None:
         m_res = memory.recall(resolved_q, schema_name=schema_name)
         resolved_memo = m_res.get("answer") or None
-        memo_state = "aktif" if resolved_memo else "erisilemiyor"
+        if resolved_memo:
+            memo_state = "aktif"
+        else:
+            memo_state = str(m_res.get("memo_status") or "MEMO_ERISILEMIYOR")
+            memo_fallback = str(m_res.get("fallback_status") or "E2_MODUNDAN_E1_MODUNA_GECILDI")
     elif resolved_memo:
         memo_state = "aktif"
 
@@ -296,13 +317,20 @@ def sorgu_hazirla(
 
     hedef_hazir = dm.SorguDurumu.ONAY_BEKLENIYOR if onay_gerekli else dm.SorguDurumu.SQL_HAZIR
     izleyici.gecis_yap(hedef_hazir)
+    ekstra_alanlar: dict[str, Any] = {
+        "router": route_decision,
+        "_izleyici": izleyici,
+        "onay_parmak_izi": onay_parmak_izi(sql, qid, conn_id, schema_ver),
+    }
+    if memo_fallback:
+        ekstra_alanlar["memo_fallback"] = memo_fallback
     return _paket(
         uretilen_sql=sql,
         baglam=ctx,
         dogrulama_sonucu=val,
         kural_uyarilari=warnings,
         onay_durumu="bekliyor" if onay_gerekli else "otomatik",
-        ekstra={"router": route_decision, "_izleyici": izleyici},
+        ekstra=ekstra_alanlar,
     )
 
 
@@ -312,6 +340,7 @@ def sorgu_yurut(
     onaylandi: bool = False,
     iptal_edildi: bool = False,
     duzenlenmis_sql: str | None = None,
+    beklenen_onay_parmak_izi: str | None = None,
     catalog_data: dict[str, Any] | None = None,
     dsn: str | None = None,
     allow_demo: bool = False,
@@ -386,6 +415,18 @@ def sorgu_yurut(
         izleyici.gecis_yap(dm.SorguDurumu.DEMO_REFERANSI)
         return _cikti(onay_st="demo_referansi")
 
+    if beklenen_onay_parmak_izi is not None and duzenlenmis_sql is None:
+        guncel_iz = onay_parmak_izi(
+            sql_raw,
+            qid,
+            str(hazirlik.get("baglanti_kimligi") or ""),
+            str(hazirlik.get("sema_surumu") or ""),
+        )
+        if guncel_iz != beklenen_onay_parmak_izi:
+            hata_mesaji = "Onay parmak izi uyuşmuyor; SQL, bağlantı veya şema değişmiş olabilir."
+            izleyici.gecis_yap(dm.SorguDurumu.DOGRULAMA_BASARISIZ, neden=hata_mesaji)
+            return _cikti(hata=hata_mesaji, onay_st="reddedildi")
+
     if duzenlenmis_sql is not None:
         val = runtime.validate(sql_raw, catalog_data)
         if not val.get("valid"):
@@ -406,7 +447,7 @@ def sorgu_yurut(
         izleyici.gecis_yap(dm.SorguDurumu.CALISTIRMA_HATASI, neden=exec_res.get("error", ""))
         return _cikti(yurutme=exec_res, hata=exec_res.get("error", ""), onay_st="onaylandi")
 
-    if exec_res.get("source") == "SQLITE_DEMO":
+    if exec_res.get("source") in {"SQLITE_DEMO", "DEMO_FIXTURE_RO"}:
         izleyici.gecis_yap(dm.SorguDurumu.DEMO_REFERANSI)
         return _cikti(yurutme=exec_res, onay_st="demo_referansi")
 

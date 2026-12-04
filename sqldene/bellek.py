@@ -1,4 +1,4 @@
-"""MeMo eğitim ve hatırlama motoru: Qwen3.5-4B üzerinde LoRA kurumsal bellek katmanı."""
+"""MeMo esinli LoRA tabanlı kurumsal bellek katmanı (deneysel — Qwen3.5-4B uyarlaması)."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ def prompt(question: str) -> str:
 
 
 def load_base(model_dir: str | Path | None = None, device: str = "cpu") -> tuple[Any, Any]:
-    """Yerel Qwen3.5-2B HuggingFace temel modelini ve tokenizer'ı yükler."""
+    """Yerel Qwen3.5-4B HuggingFace temel modelini ve tokenizer'ı yükler (deneysel)."""
     target = Path(model_dir) if model_dir is not None else DEFAULT_BASE_MODEL_DIR
     if not target.exists():
         raise FileNotFoundError(
@@ -146,6 +146,39 @@ def recall_model(
     return model, tokenizer
 
 
+def _resolve_adapter_dir(adapter_dir: str | Path | None, schema_name: str) -> Path:
+    if adapter_dir is not None:
+        return Path(adapter_dir)
+    safe = "".join(ch for ch in (schema_name or "lab").lower() if ch.isalnum() or ch == "_") or "lab"
+    scoped = ROOT_DIR / "models" / "memo-adapters" / safe
+    return scoped if (scoped.exists() or safe != "lab") else DEFAULT_ADAPTER_DIR
+
+
+def durum_ozeti(
+    schema_name: str = "lab",
+    base_model_dir: str | Path | None = None,
+    adapter_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """MeMo esinli deneysel bellek katmanının yerel model ve adapter hazır olma durumunu raporlar."""
+    b_dir = Path(base_model_dir) if base_model_dir is not None else DEFAULT_BASE_MODEL_DIR
+    a_dir = _resolve_adapter_dir(adapter_dir, schema_name)
+    base_exists = b_dir.exists()
+    adapter_exists = a_dir.exists()
+    ready = base_exists and adapter_exists
+    return {
+        "experimental": True,
+        "architecture": "MeMo esinli LoRA tabanlı kurumsal bellek (deneysel)",
+        "schema": schema_name or "lab",
+        "base_model_dir": str(b_dir),
+        "base_model_available": base_exists,
+        "adapter_dir": str(a_dir),
+        "adapter_available": adapter_exists,
+        "ready": ready,
+        "memo_status": "AKTIF" if ready else "MEMO_ERISILEMIYOR",
+        "fallback_status": None if ready else "E2_MODUNDAN_E1_MODUNA_GECILDI",
+    }
+
+
 def recall(
     question: str,
     base_model_dir: str | Path | None = None,
@@ -154,19 +187,18 @@ def recall(
     max_new_tokens: int = 96,
     schema_name: str = "lab",
 ) -> dict[str, Any]:
-    """Kullanıcı sorusuna şemaya özel MeMo adapter üzerinden kurumsal bilgi yanıtı üretir; yoksa RAG yoluna bırakır."""
-    if adapter_dir is not None:
-        a_dir = Path(adapter_dir)
-    else:
-        safe = "".join(ch for ch in (schema_name or "lab").lower() if ch.isalnum() or ch == "_") or "lab"
-        scoped = ROOT_DIR / "models" / "memo-adapters" / safe
-        a_dir = scoped if (scoped.exists() or safe != "lab") else DEFAULT_ADAPTER_DIR
+    """Kullanıcı sorusuna şemaya özel MeMo esinli LoRA adapter üzerinden yanıt üretir; yoksa E1 yoluna düşer."""
+    a_dir = _resolve_adapter_dir(adapter_dir, schema_name)
     b_dir = Path(base_model_dir) if base_model_dir is not None else DEFAULT_BASE_MODEL_DIR
     if not a_dir.exists() or not b_dir.exists():
         return {
             "available": False,
+            "experimental": True,
+            "memo_status": "MEMO_ERISILEMIYOR",
+            "fallback_mode": "E1",
+            "fallback_status": "E2_MODUNDAN_E1_MODUNA_GECILDI",
             "answer": "",
-            "reason": "MeMo temel modeli veya şemaya özel adapter bulunamadı; RAG + Aktif LLM yolu çalışıyor.",
+            "reason": "MeMo temel modeli veya şemaya özel adapter bulunamadı; E2 modundan E1 (RAG + Aktif LLM) yoluna geçildi.",
         }
 
     import torch
@@ -185,6 +217,10 @@ def recall(
     answer = tokenizer.decode(out_tokens, skip_special_tokens=True).strip()
     return {
         "available": True,
+        "experimental": True,
+        "memo_status": "AKTIF",
+        "fallback_mode": None,
+        "fallback_status": None,
         "answer": answer,
         "reason": "",
     }
