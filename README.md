@@ -14,18 +14,121 @@ Tamamen yerel çalışan, API anahtarı gerektirmeyen **Türkçe Text-to-SQL**, 
 | RAG-02 | Hybrid Retrieval (BM25 + yerel `multilingual-e5-small` / Trigram + RRF) |
 | RAG-03 | Foreign Key Graph (BFS en kısa JOIN yolu) |
 | RAG-04 | Few-Shot Retrieval (60 soru–SQL örneği) |
+| Bilgi Grafı (Graph RAG) | Saf Python çok-tipli PPR yayılımı (`sqldene/bilgi_grafi.py`, `<5 ms`, sıfır dış servis) |
 | MeMo | Deneysel; `E2` modunda MeMo esinli LoRA kurumsal bellek (adapter yoksa `E1` yoluna düşer) |
 | Çalışma Ortamı | Tamamen yerel (API anahtarı kullanılmaz) |
 
 ## Klasör Yapısı
 
-- `sqldene/` — Ana yapay zekâ ve SQL motoru (`durum_makinesi.py`, `sorgu_orkestratoru.py`, `hassas_veri.py`, `sizinti_analizi.py`, `bilgi_tabani.py`, `rag_motoru.py`, `iliski_grafi.py`, `baglam.py`, `baglam_olusturucu/`, `veri_yukleme/`, `veri_setleri.py`, `calisma_zamani.py`, `sonuc_zekasi.py`, `yansima_uretimi.py`, `bellek.py`, `bellek_yonetimi.py`, `degerlendirme.py`)
+- `sqldene/` — Ana yapay zekâ ve SQL motoru (`durum_makinesi.py`, `sorgu_orkestratoru.py`, `hassas_veri.py`, `sizinti_analizi.py`, `bilgi_grafi.py`, `bilgi_tabani.py`, `rag_motoru.py`, `iliski_grafi.py`, `baglam.py`, `baglam_olusturucu/`, `veri_yukleme/`, `veri_setleri.py`, `calisma_zamani.py`, `sonuc_zekasi.py`, `yansima_uretimi.py`, `bellek.py`, `bellek_yonetimi.py`, `degerlendirme.py`)
 - `data/` — Bilgi ve eğitim veri setleri (`catalog.json`, `schema_dictionary.json`, `turkish_synonyms.json`, `foreign_keys.json`, `few_shot.jsonl`, `eval.json`, `datasets.json`)
 - `veritabani/` — PostgreSQL 16 başlangıç şeması (`baslangic.sql`)
 - `kiyaslama/` — Sentetik veri üretici, 40 Gold SQL + Python Oracle, 100 Senaryo (`Q001–Q100`), 12 varyant, sızıntı ayrıştırmalı hata analizi ve raporlama
 - `arayuz/` ve `uygulama.py` — 16 sayfalı TRSQL Studio Streamlit arayüzü
 - `tests/` ve `ui_tests/` — Birim, regresyon ve arayüz kabul testleri
-- `docs/` — Teknik dokümantasyon ve PoC denetim raporları (`docs/denetim/NIHAI_POC_KABUL_RAPORU.md`)
+- `docs/` — Teknik dokümantasyon, PoC denetim raporları (`docs/denetim/NIHAI_POC_KABUL_RAPORU.md`) ve tanıtım paketi
+
+## Arayüz Sayfalarım (16 Sayfalık TRSQL Studio)
+
+Projenin tüm mimarisini ve arayüz işlevlerini içeren ekran görüntülü Word kılavuzunu ([TRSQL_Studio_Proje_Tanitim_ve_Arayuz_Kilavuzu.docx](docs/tanitim/TRSQL_Studio_Proje_Tanitim_ve_Arayuz_Kilavuzu.docx)) veya interaktif sunum sayfasını ([docs/tanitim/index.html](docs/tanitim/index.html)) inceleyebilirsiniz.
+
+### Genel
+
+#### 01 · Genel Bakış
+Hızlı Türkçe soru → SQL önizleme, canlı RAG-01..04 telemetrisi, veri hazırlama ilerleme çubuğu ve sabit mimari özeti.
+
+![01 · Genel Bakış](docs/tanitim/ekran_goruntuleri/01.png)
+
+---
+
+### Veri Hazırlama (L0–L1)
+
+#### 02 · Veri Kaynakları
+CSV, TSV, çok sekmeli Excel (`.xlsx`), JSON dosyaları veya yerel klasörlerden atomik modlarla (`yenile` / `yeni` / `ekle`) PostgreSQL şeması oluşturma.
+
+![02 · Veri Kaynakları](docs/tanitim/ekran_goruntuleri/02.png)
+
+#### 03 · Dosya Keşfi
+Yüklenen dosyaların satır/sütun sayısı, kodlama, ayraç algılama ve örnek şirket veri seti keşfi.
+
+![03 · Dosya Keşfi](docs/tanitim/ekran_goruntuleri/03.png)
+
+#### 04 · Veri Önizleme
+Ham tabloların sayfalama, boş değer oranı ve sütun istatistikleriyle önizlenmesi.
+
+![04 · Veri Önizleme](docs/tanitim/ekran_goruntuleri/04.png)
+
+#### 05 · Veri Temizleme
+Boşluk kırpma (trim), yinelenen sütun adlarını (`_2`, `_3`) tekilleştirme ve güvenli PostgreSQL tanımlayıcılarına dönüştürme.
+
+![05 · Veri Temizleme](docs/tanitim/ekran_goruntuleri/05.png)
+
+#### 06 · Şema Eşleme
+`ALLOWED_PG_TYPES` beyaz listesiyle PostgreSQL veri tipi seçimi ve tekil/bileşik Birincil Anahtar (PK) düzenleme.
+
+![06 · Şema Eşleme](docs/tanitim/ekran_goruntuleri/06.png)
+
+#### 07 · Tablo İlişkileri
+Otomatik/manuel tekil ve bileşik FK tanımlama; ok üstü etiketli (`N:1`, `BİLEŞİK`) ve veri tipli dinamik ER diyagramı.
+
+![07 · Tablo İlişkileri](docs/tanitim/ekran_goruntuleri/07.png)
+
+---
+
+### Veri Zekâsı (L1–L5)
+
+#### 08 · PostgreSQL Veri Merkezi
+Canlı şema/tablo tarayıcı, `check_schema_integrity` ile PK benzersizliği ve FK referans bütünlüğü doğrulama.
+
+![08 · PostgreSQL Veri Merkezi](docs/tanitim/ekran_goruntuleri/08.png)
+
+#### 09 · Knowledge Dataset Factory
+Her yeni veri seti için otomatik alan profili, Türkçe eşanlamlılar, onaylı KPI'lar, iş kuralları ve sentetik few-shot üretimi.
+
+![09 · Knowledge Dataset Factory](docs/tanitim/ekran_goruntuleri/09.png)
+
+#### 10 · RAG Bilgi Merkezi
+RAG-01 kavram eşleme düzenleyici, BM25 + E5 + RRF skorları ve **Bilgi Grafı (Graph RAG PPR)** alt-graf inceleyici.
+
+![10 · RAG Bilgi Merkezi](docs/tanitim/ekran_goruntuleri/10.png)
+
+#### 11 · MeMo ve Context Builder 2.0
+Deneysel MeMo LoRA bellek durumu ve Context Builder 2.0 (`CB01–CB12`) token bütçesi/çelişki adımları.
+
+![11 · MeMo ve Context Builder 2.0](docs/tanitim/ekran_goruntuleri/11.png)
+
+---
+
+### Sorgu ve Analiz (L6–L9)
+
+#### 12 · Türkçe Sorgu Laboratuvarı
+Dinamik netleştirme kartı, 3 turlu takip sorusu, `E0/E1/E2` yan yana karşılaştırma, SQLGlot + EXPLAIN doğrulaması ve insan onaylı yürütme.
+
+![12 · Türkçe Sorgu Laboratuvarı](docs/tanitim/ekran_goruntuleri/12.png)
+
+#### 13 · Sorgu Akışı (L0–L9)
+Son sorgunun 24 durumlu Türkçe durum makinesi geçişlerini, sürelerini ve doğrulama kanıtlarını izleme ekranı.
+
+![13 · Sorgu Akışı (L0–L9)](docs/tanitim/ekran_goruntuleri/13.png)
+
+#### 14 · Analiz ve Raporlar
+PostgreSQL `Decimal` destekli dinamik Plotly grafikleri, veriye dayalı Türkçe yorum, CSV/SQL ve PDF raporu indirme.
+
+![14 · Analiz ve Raporlar](docs/tanitim/ekran_goruntuleri/14.png)
+
+---
+
+### Geliştirici (L8–L9)
+
+#### 15 · Benchmark ve 100 Sorgu Test Lab
+40 Altın SQL + Python Oracle, 100 senaryo (`Q001–Q100`), 12 dayanıklılık varyantı, sızıntı ayrımı ve ablasyon test alanı.
+
+![15 · Benchmark ve 100 Sorgu Test Lab](docs/tanitim/ekran_goruntuleri/15.png)
+
+#### 16 · Sistem Durumu
+PostgreSQL 16, yerel Ollama modelleri, yerel E5 ve deneysel MeMo adapter sağlık kontrolleri.
+
+![16 · Sistem Durumu](docs/tanitim/ekran_goruntuleri/16.png)
 
 ## Kurulum ve Çalıştırma
 
