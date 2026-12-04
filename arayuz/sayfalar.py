@@ -255,7 +255,39 @@ def overview() -> None:
         {"Bileşen": "RAG-02", "Karar": "Hybrid Retrieval (BM25 + yerel E5 / Trigram + RRF)"},
         {"Bileşen": "RAG-03", "Karar": "Foreign Key Graph (BFS JOIN yolu)"},
         {"Bileşen": "RAG-04", "Karar": "Few-Shot Retrieval (60 SQL örneği + özel şema havuzu)"},
+        {"Bileşen": "Bilgi Grafı (Graph RAG)", "Karar": "Saf Python çok-tipli PPR yayılımı (<5 ms, sıfır dış servis)"},
     ]))
+
+    with st.expander("🎬 Proje Tanıtım ve 16 Sayfa Sunum Rehberi", expanded=False):
+        st.caption("Tüm 16 sayfanın işlevlerini katmanlara göre inceleyebilir veya bağımsız interaktif sunum/tanıtım sayfasını (.html) indirebilirsiniz.")
+        tanitim_path = runtime.ROOT_DIR / "docs" / "tanitim" / "index.html"
+        if tanitim_path.exists():
+            st.download_button(
+                "📥 İnteraktif Sunum & Tanıtım Sayfasını İndir (docs/tanitim/index.html)",
+                data=tanitim_path.read_bytes(),
+                file_name="TRSQL_Studio_Tanitim_Sunum.html",
+                mime="text/html",
+                key="download_tanitim_html",
+            )
+        rehber_rows = [
+            {"Sayfa": "01 · Genel Bakış", "Katman": "Genel", "İşlev": "Hızlı soru → SQL önizleme, canlı RAG telemetrisi ve mimari özeti"},
+            {"Sayfa": "02 · Veri Kaynakları", "Katman": "Veri Hazırlama", "İşlev": "CSV/TSV/Excel/JSON veya klasörden güvenli PostgreSQL yükleme"},
+            {"Sayfa": "03 · Dosya Keşfi", "Katman": "Veri Hazırlama", "İşlev": "Satır/sütun keşfi, kodlama/ayraç algılama ve örnek şirket verisi"},
+            {"Sayfa": "04 · Veri Önizleme", "Katman": "Veri Hazırlama", "İşlev": "Ham tablo satırları, boş değer oranı ve sütun istatistikleri"},
+            {"Sayfa": "05 · Veri Temizleme", "Katman": "Veri Hazırlama", "İşlev": "Boşluk kırpma, yinelenen sütun adlarını (_2, _3) tekilleştirme"},
+            {"Sayfa": "06 · Şema Eşleme", "Katman": "Veri Hazırlama", "İşlev": "Beyaz listeli PostgreSQL veri tipi ve tekil/bileşik PK seçimi"},
+            {"Sayfa": "07 · Tablo İlişkileri", "Katman": "Veri Hazırlama", "İşlev": "Otomatik/manuel FK tanımlama ve ok etiketli dinamik ER diyagramı"},
+            {"Sayfa": "08 · PostgreSQL Veri Merkezi", "Katman": "Veri Zekâsı", "İşlev": "Canlı şema/tablo tarayıcı ve PK/FK bütünlük denetimi"},
+            {"Sayfa": "09 · Knowledge Dataset Factory", "Katman": "Veri Zekâsı", "İşlev": "Otomatik profil, eşanlamlı, onaylı KPI, kural ve few-shot üretimi"},
+            {"Sayfa": "10 · RAG Bilgi Merkezi", "Katman": "Veri Zekâsı", "İşlev": "RAG-01 eşleme, BM25+E5+RRF skorları ve Bilgi Grafı (PPR) inceleme"},
+            {"Sayfa": "11 · MeMo ve Context Builder 2.0", "Katman": "Veri Zekâsı", "İşlev": "Deneysel MeMo durumu ve CB01–CB12 bağlam bütçesi/çelişki izi"},
+            {"Sayfa": "12 · Türkçe Sorgu Laboratuvarı", "Katman": "Sorgu & Analiz", "İşlev": "Netleştirme kartı, 3 turlu takip, E0/E1/E2 karşılaştırma ve onaylı çalıştırma"},
+            {"Sayfa": "13 · Sorgu Akışı (L0–L9)", "Katman": "Sorgu & Analiz", "İşlev": "24 durumlu Türkçe durum makinesi geçişleri ve yürütme kanıtları"},
+            {"Sayfa": "14 · Analiz ve Raporlar", "Katman": "Sorgu & Analiz", "İşlev": "Dinamik Plotly grafikleri, Türkçe yorum, CSV/SQL ve PDF raporu"},
+            {"Sayfa": "15 · Benchmark ve 100 Sorgu Test Lab", "Katman": "Geliştirici", "İşlev": "40 Altın SQL + Oracle, 100 senaryo, 12 varyant ve ablasyon testi"},
+            {"Sayfa": "16 · Sistem Durumu", "Katman": "Geliştirici", "İşlev": "PostgreSQL, Ollama, yerel E5 ve MeMo sağlık kontrolleri"},
+        ]
+        st.dataframe(pd.DataFrame(rehber_rows), width="stretch", hide_index=True)
 
 
 def data_sources() -> None:

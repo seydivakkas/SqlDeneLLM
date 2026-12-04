@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>TRSQL Studio · SqlDeneLLM v3 — Proje Tanıtımı ve Sunum</title>
+<style>
+  :root {
+    --bg: #0b1324;
+    --bg-soft: #111c33;
+    --card: #15233e;
+    --card-border: #25395e;
+    --text: #eef3fb;
+    --muted: #a6b7d4;
+    --accent: #3b82f6;
+    --accent-2: #8b5cf6;
+    --ok: #10b981;
+    --warn: #f59e0b;
+    --danger: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(circle at top right, #17284a 0%, var(--bg) 55%);
+    color: var(--text);
+    line-height: 1.55;
+  }
+  header.topbar {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 24px;
+    background: rgba(11, 19, 36, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--card-border);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 1.05rem;
+  }
+  .badge {
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    background: rgba(59, 130, 246, 0.18);
+    color: #93c5fd;
+    border: 1px solid rgba(59, 130, 246, 0.35);
+  }
+  .badge.ok { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.35); }
+  .badge.purple { background: rgba(139, 92, 246, 0.18); color: #c4b5fd; border-color: rgba(139, 92, 246, 0.38); }
+  .badge.warn { background: rgba(245, 158, 11, 0.16); color: #fcd34d; border-color: rgba(245, 158, 11, 0.35); }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  button.btn {
+    cursor: pointer;
+    border: 1px solid var(--card-border);
+    background: var(--card);
+    color: var(--text);
+    padding: 7px 14px;
+    border-radius: 8px;
+    font-size: 0.86rem;
+    font-weight: 600;
+    transition: 0.15s ease;
+  }
+  button.btn:hover { border-color: var(--accent); background: #1c2f52; }
+  button.btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .progress-wrap {
+    width: 100%;
+    height: 4px;
+    background: #172542;
+  }
+  .progress-bar {
+    height: 100%;
+    width: 8%;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    transition: width 0.25s ease;
+  }
+  main {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 28px 20px 64px;
+  }
+  section.slide {
+    background: rgba(17, 28, 51, 0.85);
+    border: 1px solid var(--card-border);
+    border-radius: 16px;
+    padding: 28px 30px;
+    margin-bottom: 24px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+  }
+  body.present-mode main {
+    min-height: calc(100vh - 110px);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  body.present-mode section.slide {
+    display: none;
+    margin-bottom: 0;
+  }
+  body.present-mode section.slide.current {
+    display: block;
+    animation: fadeIn 0.2s ease;
+  }
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .slide-kicker {
+    font-size: 0.8rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #93c5fd;
+    font-weight: 700;
+    margin-bottom: 6px;
+  }
+  h1, h2, h3 { margin-top: 0; color: #f8fafc; }
+  h1 { font-size: 2.05rem; line-height: 1.2; margin-bottom: 12px; }
+  h2 { font-size: 1.55rem; margin-bottom: 12px; }
+  p.lead { font-size: 1.06rem; color: var(--muted); max-width: 880px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-top: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-top: 16px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-top: 16px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 16px;
+  }
+  .card h3 { font-size: 1rem; margin-bottom: 6px; }
+  .card p, .card li { font-size: 0.9rem; color: var(--muted); margin: 4px 0; }
+  .metric-val { font-size: 1.65rem; font-weight: 800; color: #60a5fa; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 12px;
+    font-size: 0.9rem;
+  }
+  th, td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--card-border);
+  }
+  th { color: #93c5fd; font-weight: 700; background: rgba(15, 23, 42, 0.55); }
+  td { color: var(--muted); }
+  code {
+    background: rgba(15, 23, 42, 0.85);
+    color: #93c5fd;
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-size: 0.84rem;
+  }
+  .filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 14px 0 6px;
+  }
+  .page-card { transition: 0.15s ease; }
+  .page-card.hidden { display: none; }
+  .page-num {
+    display: inline-block;
+    font-size: 0.75rem;
+    font-weight: 800;
+    color: #fff;
+    background: var(--accent);
+    border-radius: 6px;
+    padding: 2px 7px;
+    margin-right: 6px;
+  }
+  .present-footer {
+    display: none;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 18px;
+    padding: 12px 18px;
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+  }
+  body.present-mode .present-footer { display: flex; }
+  .svg-wrap {
+    margin-top: 16px;
+    background: #0f172a;
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 12px;
+    overflow-x: auto;
+  }
+  footer.lic {
+    max-width: 1200px;
+    margin: 0 auto 36px;
+    padding: 0 20px;
+    color: #94a3b8;
+    font-size: 0.84rem;
+  }
+</style>
+</head>
+<body class="present-mode">
+<header class="topbar">
+  <div class="brand">
+    <span>🗄️ TRSQL Studio · SqlDeneLLM v3</span>
+    <span class="badge ok">100% Yerel · API Anahtarı Yok</span>
+    <span class="badge purple">16 Sayfa · Graph RAG + CB 2.0</span>
+  </div>
+  <div class="controls">
+    <button class="btn active" id="btnPresent" onclick="setMode('present')">🎞️ Sunum Modu</button>
+    <button class="btn" id="btnWeb" onclick="setMode('web')">📄 Tanıtım Sayfası Modu</button>
+    <button class="btn" onclick="prevSlide()">← Önceki</button>
+    <span id="slideCounter" style="font-size:0.86rem;color:#93c5fd;min-width:62px;text-align:center;">1 / 12</span>
+    <button class="btn" onclick="nextSlide()">Sonraki →</button>
+    <button class="btn" onclick="toggleFullscreen()">⛶ Tam Ekran</button>
+  </div>
+  <div class="progress-wrap"><div class="progress-bar" id="progressBar"></div></div>
+</header>
+
+<main>
+  <!-- SLIDE 1 -->
+  <section class="slide current" data-title="Giriş ve Vizyon">
+    <div class="slide-kicker">Slayt 01 · Proje Vizyonu</div>
+    <h1>TRSQL Studio · SqlDeneLLM v3</h1>
+    <p class="lead">
+      Kurumsal PostgreSQL 16 veritabanları için tamamen yerel çalışan, veri gizliliğini koruyan
+      <strong>Türkçe Doğal Dilden SQL (Text-to-SQL)</strong>, <strong>4 Bileşenli Hibrit RAG + Bilgi Grafı</strong>,
+      <strong>Context Builder 2.0</strong> ve <strong>16 Sayfalı Streamlit</strong> analiz platformu.
+    </p>
+    <div class="grid-4">
+      <div class="card"><div class="metric-val">100% Yerel</div><p>Ollama (<code>Qwen3.5-4B</code>) + yerel <code>multilingual-e5-small</code>; bulut/ücretli API kullanılmaz.</p></div>
+      <div class="card"><div class="metric-val">16 Sayfa</div><p>Veri yüklemeden ER diyagramına, sorgu güvenliğinden PDF raporlamaya uçtan uca stüdyo.</p></div>
+      <div class="card"><div class="metric-val">24 Durum</div><p>Türkçe durum makinesi (<code>durum_makinesi.py</code>) ve merkezi orkestratör (<code>sorgu_orkestratoru.py</code>).</p></div>
+      <div class="card"><div class="metric-val">94 / 94</div><p>FAZ 00–17 stabilizasyon ve regresyon test paketi doğrulandı.</p></div>
+    </div>
+  </section>
+
+  <!-- SLIDE 2 -->
+  <section class="slide" data-title="Sabit Mimari Sözleşmesi">
+    <div class="slide-kicker">Slayt 02 · Sabit (FROZEN) Mimari Sözleşmesi</div>
+    <h2>Temel Teknoloji Yığını ve İlkeler</h2>
+    <table>
+      <thead><tr><th>Katman</th><th>Teknoloji / Karar</th><th>Rolü</th></tr></thead>
+      <tbody>
+        <tr><td>Üretken Model (LLM)</td><td><code>Qwen3.5-4B</code> (Yerel Ollama, <code>localhost:11434</code>)</td><td><code>temperature=0</code>, doğrudan / thinking yönlendirmeli SQL üretimi ve en fazla 2 adımlı onarım.</td></tr>
+        <tr><td>Veritabanı</td><td><code>PostgreSQL 16</code> (Docker <code>sqldene_postgres</code>)</td><td>Salt okunur (<code>read_only=True</code>), 5 sn zaman aşımı, 1.000 satır sınırı, çoklu şema.</td></tr>
+        <tr><td>Vektör &amp; Hibrit Arama</td><td>BM25 + <code>multilingual-e5-small</code> + RRF</td><td>Sütun, iş kuralı, KPI ve few-shot örneklerini yerel embedding ile sıralama.</td></tr>
+        <tr><td>Bilgi Grafı (Graph RAG)</td><td><code>sqldene/bilgi_grafi.py</code> (Saf Python PPR)</td><td>Sıfır dış servisle (&lt;5 ms) tablo, sütun, FK, kural, KPI ve örnekler arası graf yayılımı.</td></tr>
+        <tr><td>SQL Güvenliği</td><td><code>SQLGlot</code> AST + <code>hassas_veri.py</code> + <code>EXPLAIN</code></td><td>Yazma/DDL engeli, tehlikeli UDF blokajı, hassas sütun koruması, fail-closed maliyet kontrolü.</td></tr>
+        <tr><td>Bağlam Yönetimi</td><td>Context Builder 2.0 (<code>CB01–CB12</code>)</td><td>4096 token bütçesinde akıllı budama, çelişki kapısı (<code>CB11</code>) ve prompt-injection temizliği.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- SLIDE 3 -->
+  <section class="slide" data-title="Uçtan Uca Sorgu Akışı (L0-L9)">
+    <div class="slide-kicker">Slayt 03 · Uçtan Uca Sorgu Akışı</div>
+    <h2>L0–L9 Yaşam Döngüsü ve Türkçe Durum Makinesi</h2>
+    <p class="lead">Her soru tek bir merkezi orkestratör üzerinden benzersiz <code>sorgu_id</code>, <code>baglanti_kimligi</code> ve <code>sema_surumu</code> ile izlenir.</p>
+    <div class="svg-wrap">
+      <svg viewBox="0 0 1060 175" width="100%" height="175" xmlns="http://www.w3.org/2000/svg">
+        <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="7" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7z" fill="#60a5fa"/></marker></defs>
+        <g font-family="sans-serif" font-size="11" text-anchor="middle">
+          <rect x="10" y="35" width="120" height="80" rx="10" fill="#1e293b" stroke="#3b82f6"/><text x="70" y="65" fill="#f8fafc" font-weight="700">L1–L2 Kapı</text><text x="70" y="85" fill="#94a3b8">Güvenlik &amp;</text><text x="70" y="100" fill="#94a3b8">Netleştirme</text>
+          <path d="M130 75 H160" stroke="#60a5fa" stroke-width="2" marker-end="url(#ar)"/>
+          <rect x="160" y="35" width="140" height="80" rx="10" fill="#1e293b" stroke="#8b5cf6"/><text x="230" y="65" fill="#f8fafc" font-weight="700">L3 RAG + Graph</text><text x="230" y="85" fill="#94a3b8">RAG-01..04 &amp;</text><text x="230" y="100" fill="#94a3b8">Bilgi Grafı PPR</text>
+          <path d="M300 75 H330" stroke="#60a5fa" stroke-width="2" marker-end="url(#ar)"/>
+          <rect x="330" y="35" width="140" height="80" rx="10" fill="#1e293b" stroke="#3b82f6"/><text x="400" y="65" fill="#f8fafc" font-weight="700">L4 CB 2.0</text><text x="400" y="85" fill="#94a3b8">Bütçe, Budama</text><text x="400" y="100" fill="#94a3b8">&amp; CB11 Kapısı</text>
+          <path d="M470 75 H500" stroke="#60a5fa" stroke-width="2" marker-end="url(#ar)"/>
+          <rect x="500" y="35" width="130" height="80" rx="10" fill="#1e293b" stroke="#3b82f6"/><text x="565" y="65" fill="#f8fafc" font-weight="700">L5 Qwen3.5</text><text x="565" y="85" fill="#94a3b8">Direct / Thinking</text><text x="565" y="100" fill="#94a3b8">SQL Üretimi</text>
+          <path d="M630 75 H660" stroke="#60a5fa" stroke-width="2" marker-end="url(#ar)"/>
+          <rect x="660" y="35" width="130" height="80" rx="10" fill="#1e293b" stroke="#f59e0b"/><text x="725" y="65" fill="#f8fafc" font-weight="700">L6 Doğrulama</text><text x="725" y="85" fill="#94a3b8">SQLGlot + Kural</text><text x="725" y="100" fill="#94a3b8">+ Fail-Closed EXPLAIN</text>
+          <path d="M790 75 H820" stroke="#60a5fa" stroke-width="2" marker-end="url(#ar)"/>
+          <rect x="820" y="35" width="110" height="80" rx="10" fill="#1e293b" stroke="#10b981"/><text x="875" y="65" fill="#f8fafc" font-weight="700">L7 Onay</text><text x="875" y="85" fill="#94a3b8">İnsan Onayı</text><text x="875" y="100" fill="#94a3b8">&amp; Parmak İzi</text>
+          <path d="M930 75 H955" stroke="#60a5fa" stroke-width="2" marker-end="url(#ar)"/>
+          <rect x="955" y="35" width="95" height="80" rx="10" fill="#1e293b" stroke="#10b981"/><text x="1002" y="65" fill="#f8fafc" font-weight="700">L8–L9</text><text x="1002" y="85" fill="#94a3b8">PG Yürütme</text><text x="1002" y="100" fill="#94a3b8">&amp; Grafik/PDF</text>
+        </g>
+      </svg>
+    </div>
+    <div class="grid-3">
+      <div class="card"><h3>Durum Makinesi</h3><p>24 Türkçe durum (<code>SORU_ALINDI</code>, <code>NETLESTIRME_GEREKLI</code>, <code>ONAY_BEKLENIYOR</code>, <code>CEVAPLANDI</code>, <code>DEMO_REFERANSI</code>).</p></div>
+      <div class="card"><h3>Demo Referans Ayrımı</h3><p>PostgreSQL erişilemediğinde kullanılan SQLite demo yedeği hiçbir zaman canlı <code>CEVAPLANDI</code> sayılmaz; <code>DEMO_REFERANSI</code> işaretlenir.</p></div>
+      <div class="card"><h3>Onay Parmak İzi</h3><p>SQL, şema veya bağlantı değişirse önceki onay otomatik geçersiz olur.</p></div>
+    </div>
+  </section>
+
+  <!-- SLIDE 4 -->
+  <section class="slide" data-title="4 Bileşenli RAG + Graph RAG">
+    <div class="slide-kicker">Slayt 04 · Bilgi Getirme Mimarisi</div>
+    <h2>4 Bileşenli Hibrit RAG + Bilgi Grafı (Graph RAG)</h2>
+    <div class="grid-2">
+      <div class="card">
+        <h3>RAG-01 · Şema ve Kavram Eşleme</h3>
+        <p>Türkçe ek kırpma (<code>stem_tr</code>), dinamik eşanlamlılar sözlüğü, canlı PostgreSQL hücre eşleşmeleri ve göreli tarih çözümleme (<code>zaman_cozumleyici.py</code>).</p>
+      </div>
+      <div class="card">
+        <h3>RAG-02 · Hibrit Arama (BM25 + E5 + RRF)</h3>
+        <p>Yerel <code>multilingual-e5-small</code> vektörleri ile BM25 skorlarını RRF füzyonunda birleştirir; şema parmak iziyle önbelleklenir.</p>
+      </div>
+      <div class="card">
+        <h3>RAG-03 · FK Grafı ve Bileşik JOIN</h3>
+        <p>BFS/Steiner graf genişletmesiyle ara tabloları bulur ve bileşik anahtarlar için <code>a.c1 = b.p1 AND a.c2 = b.p2</code> JOIN planı üretir.</p>
+      </div>
+      <div class="card">
+        <h3>RAG-04 · Yaşam Döngülü Few-Shot</h3>
+        <p>Geri bildirimden gelen yeni örnekler önce <code>ONERILDI</code> aşamasında tutulur; yalnızca <code>AKTIF</code> örnekler RAG havuzuna girer.</p>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px;border-color:#7c3aed;">
+      <h3>🕸️ Ek Katman: Saf Python Bilgi Grafı (<code>bilgi_grafi.py</code>)</h3>
+      <p>Tablolar, sütunlar, FK'lar, iş kuralları, onaylı KPI'lar, eşanlamlılar ve few-shot örneklerini tek çok-tipli grafta birleştirir. Personalized PageRank (PPR) yayılımı (&lt;5 ms) ile düz aramanın kaçırdığı bağlı kuralları ve KPI'ları öne çıkarır.</p>
+    </div>
+  </section>
+
+  <!-- SLIDE 5 -->
+  <section class="slide" data-title="Soru Anlama & Netleştirme">
+    <div class="slide-kicker">Slayt 05 · Türkçe Soru Anlama ve Etkileşim</div>
+    <h2>Dinamik Belirsizlik Kapısı ve 3 Turlu Konuşma Bağlamı</h2>
+    <div class="grid-2">
+      <div class="card">
+        <h3>❓ Eksik / Belirsiz Soruda Etkileşimli Netleştirme</h3>
+        <ul>
+          <li><em>"En iyi müşteriler kimler?"</em>, <em>"Performans nasıl?"</em> gibi ölçüt içermeyen sorular SQL üretimi başlamadan <code>NEEDS_CLARIFICATION</code> ile durdurulur.</li>
+          <li>Aktif veri setinin gerçek KPI ve sayısal sütunlarından dinamik tek-tık seçenekler üretilir (<code>kural_kapisi.py</code> + <code>soru_tamamlama.py</code>).</li>
+          <li>Bağımsız yeni sorular önceki konuşma bağlamını yanlışlıkla devralmaz.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>💬 3 Turlu Bağlam ve Göreli Tarih</h3>
+        <ul>
+          <li><code>"Sadece İstanbul"</code> veya <code>"Peki geçen ay?"</code> gibi takip soruları son 3 başarılı turla birleştirilir (<code>konusma_baglami.py</code>).</li>
+          <li>Şema veya bağlantı değiştiğinde konuşma bağlamı otomatik sıfırlanır.</li>
+          <li><code>bu hafta</code>, <code>geçen hafta</code>, <code>geçen ay</code>, <code>son 3 ay</code> ifadeleri takvim/kayan pencere olarak net tarih aralığına çevrilir.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- SLIDE 6 -->
+  <section class="slide" data-title="Güvenlik & Veri Yönetişimi">
+    <div class="slide-kicker">Slayt 06 · Güvenlik, Onay ve Veri Yükleme</div>
+    <h2>Çok Katmanlı Güvenlik Kalkanı</h2>
+    <div class="grid-3">
+      <div class="card"><h3>SQLGlot AST &amp; UDF Koruması</h3><p>Çoklu ifade, CTE içi <code>DELETE/UPDATE/INSERT</code>, <code>pg_*</code>/<code>dblink</code> sistem fonksiyonları ve bilinmeyen UDF'ler engellenir.</p></div>
+      <div class="card"><h3>Hassas Veri &amp; Şema İzolasyonu</h3><p><code>tckn</code>, <code>iban</code>, <code>parola</code> vb. sütunlar ve bu tablolarda <code>SELECT *</code> / <code>alias.*</code> bloke edilir; çapraz şema sızıntısı önlenir.</p></div>
+      <div class="card"><h3>Fail-Closed EXPLAIN &amp; SAVEPOINT</h3><p>EXPLAIN çalışmazsa sorgu onaylanmaz. CSV/Excel yüklemede FK hataları <code>SAVEPOINT</code> ile yakalanıp <code>failed_fks</code> olarak raporlanır.</p></div>
+    </div>
+  </section>
+
+  <!-- SLIDE 7 -->
+  <section class="slide" data-title="16 Sayfalık Arayüz Haritası (Genel & Hazırlama)">
+    <div class="slide-kicker">Slayt 07 · Arayüz Rehberi (Bölüm 1/3)</div>
+    <h2>16 Sayfalık TRSQL Studio — Katmanlara Göre İşlevler</h2>
+    <p class="lead">Tanıtım sayfası modunda aşağıdaki katman filtrelerini kullanarak 16 sayfanın tamamını tek ekranda inceleyebilirsiniz.</p>
+    <div class="filter-bar">
+      <button class="btn active" onclick="filterPages('all', this)">Tümü (16)</button>
+      <button class="btn" onclick="filterPages('genel', this)">Genel (1)</button>
+      <button class="btn" onclick="filterPages('hazirlama', this)">Veri Hazırlama (6)</button>
+      <button class="btn" onclick="filterPages('zeka', this)">Veri Zekâsı (4)</button>
+      <button class="btn" onclick="filterPages('sorgu', this)">Sorgu &amp; Analiz (3)</button>
+      <button class="btn" onclick="filterPages('gelistirici', this)">Geliştirici (2)</button>
+    </div>
+    <div class="grid-3" id="pagesGrid1">
+      <div class="card page-card" data-cat="genel"><h3><span class="page-num">01</span>Genel Bakış</h3><p>Hızlı Türkçe soru → SQL önizleme, canlı RAG telemetrisi, veri hazırlama ilerleme çubuğu ve sabit mimari özeti.</p></div>
+      <div class="card page-card" data-cat="hazirlama"><h3><span class="page-num">02</span>Veri Kaynakları</h3><p>CSV/TSV/çok sekmeli Excel/JSON yükleme, yerel klasör tarama, hedef şema adı ve atomik PostgreSQL yükleme modu (<code>yenile</code>/<code>yeni</code>/<code>ekle</code>).</p></div>
+      <div class="card page-card" data-cat="hazirlama"><h3><span class="page-num">03</span>Dosya Keşfi</h3><p>Yüklenen dosyaların satır/sütun sayısı, kodlama, ayraç ve örnek şirket veri seti keşfi.</p></div>
+      <div class="card page-card" data-cat="hazirlama"><h3><span class="page-num">04</span>Veri Önizleme</h3><p>Ham tabloların sayfalama, boş değer oranı ve temel istatistiklerle önizlenmesi.</p></div>
+      <div class="card page-card" data-cat="hazirlama"><h3><span class="page-num">05</span>Veri Temizleme</h3><p>Boşluk kırpma (trim), tekrarlanan sütun adlarını (<code>_2</code>, <code>_3</code>) benzersizleştirme ve Türkçe tip normalize etme.</p></div>
+      <div class="card page-card" data-cat="hazirlama"><h3><span class="page-num">06</span>Şema Eşleme</h3><p>Her sütun için beyaz listeli PostgreSQL veri tipi (<code>ALLOWED_PG_TYPES</code>) ve tekil/bileşik PK seçimi.</p></div>
+      <div class="card page-card" data-cat="hazirlama"><h3><span class="page-num">07</span>Tablo İlişkileri</h3><p>Otomatik FK tespiti, manuel tekil/bileşik FK düzenleme ve ok üstü etiketli dinamik ER diyagramı (<code>N:1</code>, <code>BİLEŞİK</code>).</p></div>
+    </div>
+  </section>
+
+  <!-- SLIDE 8 -->
+  <section class="slide" data-title="16 Sayfalık Arayüz Haritası (Veri Zekâsı)">
+    <div class="slide-kicker">Slayt 08 · Arayüz Rehberi (Bölüm 2/3)</div>
+    <h2>Veri Zekâsı Katmanı (Sayfa 08–11)</h2>
+    <div class="grid-2" id="pagesGrid2">
+      <div class="card page-card" data-cat="zeka"><h3><span class="page-num">08</span>PostgreSQL Veri Merkezi</h3><p>Canlı şema/tablo tarayıcı, <code>check_schema_integrity</code> ile PK benzersizliği ve FK bütünlüğü doğrulama, veri seti yönetimi.</p></div>
+      <div class="card page-card" data-cat="zeka"><h3><span class="page-num">09</span>Knowledge Dataset Factory</h3><p>Her yeni şema için otomatik profil, Türkçe eşanlamlı kavram, onaylı KPI, iş kuralı ve sentetik few-shot üretimi.</p></div>
+      <div class="card page-card" data-cat="zeka"><h3><span class="page-num">10</span>RAG Bilgi Merkezi</h3><p>RAG-01 kavram eşleme düzenleyici, E5/BM25/RRF skorları, <strong>Bilgi Grafı (PPR)</strong> alt-graf inceleyici ve canlı bağlam testi.</p></div>
+      <div class="card page-card" data-cat="zeka"><h3><span class="page-num">11</span>MeMo ve Context Builder 2.0</h3><p>Deneysel MeMo LoRA bellek durumu (<code>durum_ozeti</code>) ve CB01–CB12 bağlam bütçesi/çelişki adımlarının görsel denetimi.</p></div>
+    </div>
+  </section>
+
+  <!-- SLIDE 9 -->
+  <section class="slide" data-title="16 Sayfalık Arayüz Haritası (Sorgu & Geliştirici)">
+    <div class="slide-kicker">Slayt 09 · Arayüz Rehberi (Bölüm 3/3)</div>
+    <h2>Sorgu, Analiz ve Geliştirici Katmanı (Sayfa 12–16)</h2>
+    <div class="grid-3" id="pagesGrid3">
+      <div class="card page-card" data-cat="sorgu"><h3><span class="page-num">12</span>Türkçe Sorgu Laboratuvarı</h3><p>Ana etkileşim ekranı: netleştirme kartı, 3 turlu takip, <code>E0/E1/E2</code> yan yana karşılaştırma, Graph RAG sekmesi, insan onayı ve çalıştırma.</p></div>
+      <div class="card page-card" data-cat="sorgu"><h3><span class="page-num">13</span>Sorgu Akışı (L0–L9)</h3><p>Son çalıştırılan sorgunun her katmandaki durum geçişlerini, sürelerini ve doğrulama kanıtlarını adım adım gösterir.</p></div>
+      <div class="card page-card" data-cat="sorgu"><h3><span class="page-num">14</span>Analiz ve Raporlar</h3><p><code>Decimal</code> destekli dinamik Plotly grafikleri (Çubuk, Çizgi, Pasta, Dağılım, Tablo), veriye dayalı Türkçe yorum, CSV/SQL ve XML kaçışlı PDF indirme.</p></div>
+      <div class="card page-card" data-cat="gelistirici"><h3><span class="page-num">15</span>Benchmark ve 100 Sorgu Test Lab</h3><p>40 Altın SQL + Python Oracle, 100 senaryo (<code>Q001–Q100</code>), 12 dayanıklılık varyantı ve E0/E1/E2 ablasyon test alanı.</p></div>
+      <div class="card page-card" data-cat="gelistirici"><h3><span class="page-num">16</span>Sistem Durumu</h3><p>PostgreSQL, Ollama modelleri, yerel E5 ve deneysel MeMo adapter sağlık kontrolleri ile oturum telemetrisi.</p></div>
+    </div>
+  </section>
+
+  <!-- SLIDE 10 -->
+  <section class="slide" data-title="Dinamik ER & Sonuç Zekâsı">
+    <div class="slide-kicker">Slayt 10 · Görsel Zekâ ve Raporlama</div>
+    <h2>Dinamik ER Diyagramı ve Sonuç Zekâsı</h2>
+    <div class="grid-2">
+      <div class="card">
+        <h3>📐 Veri Setine Özgü Dinamik ER Diyagramı</h3>
+        <ul>
+          <li>PostgreSQL kataloglarından veya yüklenen CSV/Excel'den canlı inşa edilir.</li>
+          <li>Okların üstünde <code>sütun (N:1)</code>, <code>kaynak → hedef (N:1)</code> ve mor <code>BİLEŞİK (N)</code> rozetleri gösterilir.</li>
+          <li>Ara tabloların üstünden atlayan ilişkiler alt yönlendirme kanalından (lane) geçer; sütunlarda <code>PK</code>/<code>FK</code> rozetleri ve kısa veri tipleri (<code>INT</code>, <code>NUM</code>, <code>TXT</code>, <code>DATE</code>) yer alır.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>📊 Sonuç Zekâsı (<code>sonuc_zekasi.py</code>)</h3>
+        <ul>
+          <li>PostgreSQL <code>NUMERIC/Decimal</code> sütunlarını otomatik sayısal algılar; ID sütunlarını KPI toplamlarına katmaz.</li>
+          <li>Türkçe sayı biçimleme (<code>69.400</code>, <code>1.234,50</code>), satır kırpma ve demo kaynağı uyarıları üretir.</li>
+          <li>ReportLab ile Türkçe font destekli, XML karakterlerinden arındırılmış PDF raporu indirir.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- SLIDE 11 -->
+  <section class="slide" data-title="Bilimsel Benchmark & Gerçek Ölçümler">
+    <div class="slide-kicker">Slayt 11 · Şeffaf Ölçüm ve Kabul Durumu</div>
+    <h2>Bilimsel Benchmark Protokolü ve Mevcut Durum</h2>
+    <div class="grid-2">
+      <div class="card">
+        <h3>🧪 Doğrulanan Ölçümler</h3>
+        <ul>
+          <li><strong>Birim &amp; Regresyon Testleri:</strong> <code>94 / 94</code> test geçti (<code>tests/</code>), 16 sayfa kaydı doğrulandı.</li>
+          <li><strong>Veri Sızıntısı Analizi (AST Parmak İzi):</strong> 40 Altın SQL vs 60 few-shot örneğinde <strong>23 / 40</strong> temiz şablon, <strong>17 / 40</strong> çakışma (<strong>8 / 40</strong> soru eşleşmesi) ölçüldü; benchmark raporu <strong>Temiz (%)</strong> kırılımını ayrı verir.</li>
+          <li><strong>Katı E0 İzolasyonu:</strong> <code>E0</code> modunda RAG, Graph RAG, KPI, kural ve few-shot tamamen kapalıdır (<code>e0_isolated=True</code>).</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>⚖️ Şeffaf Kabul Kararı: <code>KOSULLU_KABUL</code></h3>
+        <ul>
+          <li><strong>Deneysel MeMo:</strong> Makale yeniden üretimi değil, Qwen3.5-4B üzerine kurulu deneysel LoRA bellek katmanıdır; adapter yoksa <code>E2_MODUNDAN_E1_MODUNA_GECILDI</code> bayrağıyla E1'e düşer.</li>
+          <li><strong>Canlı 40×3 LLM Benchmark:</strong> Yerel Ollama tam koşusu donanım kabul adımında (<code>GERCEK_KABUL_CALISTIRMA_REHBERI.md</code>) çalıştırılmak üzere <code>OLCULMEDI</code> olarak işaretlenmiştir.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- SLIDE 12 -->
+  <section class="slide" data-title="Kurulum ve Lisans">
+    <div class="slide-kicker">Slayt 12 · Başlatma ve Lisans</div>
+    <h2>Hızlı Başlatma ve Özel Lisans</h2>
+    <div class="grid-2">
+      <div class="card">
+        <h3>🚀 Çalıştırma Adımları</h3>
+        <p>1. PostgreSQL 16: <code>docker compose up -d</code></p>
+        <p>2. Yerel LLM: <code>ollama pull qwen3.5:4b</code></p>
+        <p>3. Arayüz (Windows): <code>python -m streamlit run uygulama.py --server.fileWatcherType none</code></p>
+        <p>4. Benchmark: <code>python -m kiyaslama.calistir --scale 0.05</code></p>
+      </div>
+      <div class="card">
+        <h3>🔒 Lisans: Tüm Hakları Saklıdır</h3>
+        <p><strong>ÖZEL LİSANS — TÜM HAKLAR SAKLIDIR</strong></p>
+        <p>Telif Hakkı (c) 2026 Seydi Eryılmaz (<code>@seydivakkas</code>). Bu yazılım yalnızca görüntüleme ve kişisel eğitim amaçlıdır; kopyalanamaz, dağıtılamaz, ticari/ticari olmayan projelerde kullanılamaz.</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="present-footer">
+    <button class="btn" onclick="prevSlide()">← Önceki Slayt</button>
+    <span id="slideTitleFoot" style="font-weight:700;color:#cbd5e1;"></span>
+    <button class="btn" onclick="nextSlide()">Sonraki Slayt →</button>
+  </div>
+</main>
+
+<footer class="lic">
+  TRSQL Studio · SqlDeneLLM v3 · ÖZEL LİSANS — TÜM HAKLAR SAKLIDIR · Telif Hakkı (c) 2026 Seydi Eryılmaz (@seydivakkas)
+</footer>
+
+<script>
+  const slides = Array.from(document.querySelectorAll("section.slide"));
+  let current = 0;
+
+  function renderSlide() {
+    slides.forEach((s, i) => s.classList.toggle("current", i === current));
+    document.getElementById("slideCounter").textContent = (current + 1) + " / " + slides.length;
+    document.getElementById("progressBar").style.width = (((current + 1) / slides.length) * 100) + "%";
+    document.getElementById("slideTitleFoot").textContent = slides[current].dataset.title || "";
+  }
+  function nextSlide() { current = Math.min(slides.length - 1, current + 1); renderSlide(); }
+  function prevSlide() { current = Math.max(0, current - 1); renderSlide(); }
+  function setMode(mode) {
+    const isPresent = mode === "present";
+    document.body.classList.toggle("present-mode", isPresent);
+    document.getElementById("btnPresent").classList.toggle("active", isPresent);
+    document.getElementById("btnWeb").classList.toggle("active", !isPresent);
+  }
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+    else document.exitFullscreen();
+  }
+  function filterPages(cat, btn) {
+    document.querySelectorAll(".filter-bar .btn").forEach(b => b.classList.remove("active"));
+    if (btn) btn.classList.add("active");
+    document.querySelectorAll(".page-card").forEach(card => {
+      const show = cat === "all" || card.dataset.cat === cat;
+      card.classList.toggle("hidden", !show);
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (!document.body.classList.contains("present-mode")) return;
+    if (e.key === "ArrowRight" || e.key === "PageDown") nextSlide();
+    if (e.key === "ArrowLeft" || e.key === "PageUp") prevSlide();
+  });
+  renderSlide();
+</script>
+</body>
+</html>
