@@ -259,15 +259,27 @@ def overview() -> None:
     ]))
 
     with st.expander("🎬 Proje Tanıtım ve 16 Sayfa Sunum Rehberi", expanded=False):
-        st.caption("Tüm 16 sayfanın işlevlerini katmanlara göre inceleyebilir veya bağımsız interaktif sunum/tanıtım sayfasını (.html) indirebilirsiniz.")
+        st.caption("Tüm 16 sayfanın işlevlerini katmanlara göre inceleyebilir veya bağımsız interaktif sunum (.html) ile ekran görüntülü tanıtım kılavuzunu (.docx) indirebilirsiniz.")
         tanitim_path = runtime.ROOT_DIR / "docs" / "tanitim" / "index.html"
+        docx_path = runtime.ROOT_DIR / "docs" / "tanitim" / "TRSQL_Studio_Proje_Tanitim_ve_Arayuz_Kilavuzu.docx"
+        dl1, dl2 = st.columns(2)
         if tanitim_path.exists():
-            st.download_button(
-                "📥 İnteraktif Sunum & Tanıtım Sayfasını İndir (docs/tanitim/index.html)",
+            dl1.download_button(
+                "📥 İnteraktif Sunum & Tanıtım Sayfasını İndir (.html)",
                 data=tanitim_path.read_bytes(),
                 file_name="TRSQL_Studio_Tanitim_Sunum.html",
                 mime="text/html",
                 key="download_tanitim_html",
+                width="stretch",
+            )
+        if docx_path.exists():
+            dl2.download_button(
+                "📘 Ekran Görüntülü Tanıtım Kılavuzunu İndir (.docx)",
+                data=docx_path.read_bytes(),
+                file_name="TRSQL_Studio_Proje_Tanitim_ve_Arayuz_Kilavuzu.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                key="download_tanitim_docx",
+                width="stretch",
             )
         rehber_rows = [
             {"Sayfa": "01 · Genel Bakış", "Katman": "Genel", "İşlev": "Hızlı soru → SQL önizleme, canlı RAG telemetrisi ve mimari özeti"},
