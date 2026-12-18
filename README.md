@@ -2,7 +2,21 @@
 
 ![License: All Rights Reserved](https://img.shields.io/badge/license-All%20Rights%20Reserved-red?style=flat-square)
 
-Tamamen yerel çalışan, API anahtarı gerektirmeyen **Türkçe Text-to-SQL**, **4 bileşenli RAG**, **Context Builder 2.0 (CB01–CB12)**, **MeMo (LoRA Kurumsal Bellek)** ve **16 sayfalı Streamlit TRSQL Studio** platformu.
+Tamamen yerel çalışan, API anahtarı gerektirmeyen **Türkçe Text-to-SQL**, **4 bileşenli RAG + Bilgi Grafı (Graph RAG)**, **Context Builder 2.0 (CB01–CB12)**, **MeMo (LoRA Kurumsal Bellek)** ve **16 sayfalı Streamlit TRSQL Studio** platformu.
+
+![TRSQL Studio 16 Sayfalık Canlı Demo](docs/tanitim/trsql_demo.gif)
+
+## 🧒 ELI5 — 5 Yaşındaki Çocuğa Anlatır Gibi: Bu Proje Ne İşe Yarar?
+
+Elinde dev bir **oyuncak kütüphanesi** (şirketin Excel/CSV tabloları ve veritabanı) olduğunu düşün. Normalde bu kütüphaneden *"Geçen ay en çok hangi 3 müşteri alışveriş yaptı?"* diye bir şey bulmak için **SQL** denen özel bir bilgisayar dili bilmen gerekir.
+
+**TRSQL Studio** senin yerine bu işi yapan **akıllı ve çok dikkatli bir kütüphaneci** gibi çalışır:
+
+1. **Dosyalarını getirirsin:** Excel veya CSV dosyalarını yüklersin; kütüphaneci tabloları temizler, hangi tablonun hangisine bağlı olduğunu (ER diyagramı) otomatik çizer.
+2. **Türkçe sorarsın:** Günlük Türkçe ile sorunu yazarsın. Eğer sorun eksikse (mesela *"En iyi müşteriler kimler?"* dersen), kafasına göre tahmin yürütmez; *"Ciroya göre mi, sipariş sayısına göre mi?"* diye **sana geri sorar**.
+3. **Doğru raflara bakar (RAG + Bilgi Grafı):** Tüm kütüphaneyi karıştırmak yerine sadece sorunla ilgili tabloları, şirket kurallarını ve örnekleri seçer.
+4. **Sorguyu yazar ama senden izin alır:** SQL sorgusunu hazırlar, zararlı bir şey (silme/değiştirme) veya gizli bilgi (TCKN, şifre vb.) içermediğini kontrol eder, sonra **"Çalıştırayım mı?"** diye senin onayını ister.
+5. **Grafik ve rapor çıkarır:** Onay verdiğinde cevabı tablo, renkli grafik ve PDF raporu olarak önüne koyar. Üstelik bunların **tamamı senin kendi bilgisayarında** yapılır; hiçbir veri internete gönderilmez.
 
 ## Sabit (FROZEN) Mimari Sözleşmesi
 
