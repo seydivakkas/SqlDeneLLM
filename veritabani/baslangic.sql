@@ -106,11 +106,11 @@ INSERT INTO lab.order_items (item_id, order_id, product_id, quantity, net_amount
     (1020, 110, 2, 2, 600.00)
 ON CONFLICT (item_id) DO NOTHING;
 
--- Salt okunur uygulama kullanıcısı
+-- Salt okunur uygulama kullanıcısı (parolayı kurulum sonrası ALTER ROLE ile ortamdan atayın)
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sqldene_reader') THEN
-        CREATE ROLE sqldene_reader WITH LOGIN PASSWORD 'sqldene_readonly_pass';
+        CREATE ROLE sqldene_reader WITH LOGIN;
     END IF;
 END
 $$;

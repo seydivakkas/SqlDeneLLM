@@ -28,7 +28,7 @@ def load_profile(schema_name: str) -> dict[str, Any]:
             if isinstance(data, dict):
                 data.setdefault("kpis", [])
                 return data
-        except Exception:
+        except (OSError, ValueError, KeyError, TypeError):
             pass
     return {
         "schema": schema_name,
@@ -50,7 +50,7 @@ def save_profile(schema_name: str, profile: dict[str, Any]) -> Path:
         from sqldene import rag_motoru
 
         rag_motoru.invalidate_schema_cache(schema_name)
-    except Exception:
+    except (OSError, ValueError, KeyError, RuntimeError):
         pass
     return path
 
@@ -69,7 +69,7 @@ def _is_valid_pg_select(sql: str) -> bool:
     try:
         sqlglot.parse_one(sql, read="postgres")
         return True
-    except Exception:
+    except (sqlglot.errors.SqlglotError, ValueError):
         return False
 
 
@@ -651,7 +651,7 @@ def validate_kpi_formula(formula: str, catalog_data: dict[str, Any] | None = Non
         parsed = sqlglot.parse_one(f"SELECT {expr} AS kpi_deger", read="postgres")
         if parsed is None:
             return {"valid": False, "error": "Geçerli bir SQL ifadesi ayrıştırılamadı."}
-    except Exception as exc:
+    except (sqlglot.errors.SqlglotError, ValueError) as exc:
         return {"valid": False, "error": f"SQL sözdizimi hatası: {exc}"}
     return {"valid": True, "error": ""}
 

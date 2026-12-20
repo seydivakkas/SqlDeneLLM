@@ -5,10 +5,10 @@
 
 ## Karar
 1. **Varsayılan Yerel Model (`Qwen3.5-4B` + Çoklu Model Desteği)**:
-   - Türkçe Text-to-SQL doğruluğu ve karmaşık JOIN/GROUP BY kararlılığı için varsayılan Ollama modeli **`qwen3.5:4b`** olarak güncellendi.
+   - Türkçe Text-to-SQL için varsayılan Ollama modeli **`qwen3.5:4b`** olarak güncellendi. *(Model doğruluk kıyaslamaları bu denetimde `ÖLÇÜLMEDİ`.)*
    - Ayrıca `Hati-Glint-SQL-9B-v1` (`hati-glint-sql:latest`) GGUF modeli eklenerek arayüzde dinamik model seçici ve A/B karşılaştırma paneli sunuldu (`normalize_pg_dialect` ile SQLite → PostgreSQL uyarlamalı).
 2. **Gerçek Yerel E5 (`multilingual-e5-small`)**:
-   - `models/multilingual-e5-small/` yerel diske kaydedildi; RAG-02 artık Demo trigram yerine gerçek E5 + BM25 + RRF (`e5_local`) çalıştırıyor.
+   - `models/multilingual-e5-small/` yerel diske kaydedildiğinde RAG-02 E5 + BM25 + RRF (`e5_local`) çalıştırır; model yoksa `trigram_demo` yedek yoluna düşer. RAG ve Bilgi Grafı (Graph RAG) katmanlarının canlı LLM doğruluk artışı henüz ölçülmemiştir (`ÖLÇÜLMEDİ`).
 3. **Veri Tutarlılığı ve Senkron Benchmark**:
    - `lab` şeması 512 siparişlik `DEMO_FIXTURE` ile eşitlendi; `benchmark/run.py` ise Oracle ile birebir aynı sentetik veri kümesi üzerinde PostgreSQL veya SQLite sandbox yürütmesi yapıyor.
 4. **Güvenlik, Budama ve Akıllı Yardımcılar**:

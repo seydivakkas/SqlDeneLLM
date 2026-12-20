@@ -6,18 +6,24 @@ import hashlib
 import json
 import math
 import re
-from collections import Counter
+from collections import Counter, OrderedDict
 from pathlib import Path
+import threading
 from typing import Any
 
+from engine import pgvector_store
+from engine.retrieval_config import RetrievalConfig, load_retrieval_config
+from engine.rrf import fuse_ranks, rank_from_scores
 from sqldene import bilgi_grafi as kg, iliski_grafi as fk_graph, bilgi_tabani as knowledge, profiller as profiles, zaman_cozumleyici as temporal
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_E5_DIR = ROOT_DIR / "models" / "multilingual-e5-small"
+_HYBRID_LOCK = threading.RLock()
 _SHARED_HYBRID: "Hybrid | None" = None
 
 
 MAX_CACHE_SIZE = 4096
+MAX_GRAPH_CACHE_SIZE = 32
 
 
 def sema_kimligi_uret(
@@ -39,12 +45,14 @@ def sema_kimligi_uret(
 
 
 def get_hybrid(force_demo: bool = False) -> "Hybrid":
-    """Yerel E5 modelini her sorguda diskten yüklememek için paylaşımlı Hybrid örneği döndürür."""
+    """Yerel E5 modelini her sorguda diskten yüklememek için thread-safe paylaşımlı Hybrid örneği döndürür."""
     global _SHARED_HYBRID
     if force_demo:
         return Hybrid(force_demo=True)
     if _SHARED_HYBRID is None:
-        _SHARED_HYBRID = Hybrid(force_demo=False)
+        with _HYBRID_LOCK:
+            if _SHARED_HYBRID is None:
+                _SHARED_HYBRID = Hybrid(force_demo=False)
     return _SHARED_HYBRID
 
 
@@ -227,7 +235,8 @@ class Hybrid:
 
     def __init__(self, model_dir: str | Path | None = None, force_demo: bool = False) -> None:
         self.model_dir = Path(model_dir) if model_dir is not None else DEFAULT_E5_DIR
-        self._cache: dict[str, Any] = {}
+        self._cache_lock = threading.RLock()
+        self._cache: OrderedDict[str, Any] = OrderedDict()
         self._hits = 0
         self._misses = 0
         self._model = None
@@ -239,38 +248,55 @@ class Hybrid:
 
                 self._model = SentenceTransformer(str(self.model_dir), local_files_only=True)
                 self.backend = "e5_local"
-            except Exception:
+            except (ImportError, OSError, RuntimeError, ValueError):
                 self._model = None
                 self.backend = "trigram_demo"
 
     def _cached(self, text: str, is_query: bool = False, namespace: str = "") -> Any:
         ns = namespace or "default"
         key = f"{ns}:{'q' if is_query else 'd'}:{text}"
-        if key in self._cache:
-            self._hits += 1
-            return self._cache[key]
-        self._misses += 1
+        with self._cache_lock:
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                self._hits += 1
+                return self._cache[key]
+            self._misses += 1
         if self._model is not None:
             prefix = "query: " if is_query else "passage: "
             vec = self._model.encode(prefix + text, normalize_embeddings=True).tolist()
         else:
             vec = grams(text)
-        if len(self._cache) >= MAX_CACHE_SIZE:
-            oldest_key = next(iter(self._cache))
-            del self._cache[oldest_key]
-        self._cache[key] = vec
+        with self._cache_lock:
+            self._cache[key] = vec
+            self._cache.move_to_end(key)
+            while len(self._cache) > MAX_CACHE_SIZE:
+                self._cache.popitem(last=False)
         return vec
+
+    def encode_query(self, text: str) -> list[float] | None:
+        """Yerel E5 modeli yüklüyse pgvector sorgusu için 384 boyutlu sorgu vektörü döndürür."""
+        if self._model is None:
+            return None
+        vec = self._cached(text, is_query=True, namespace="pgv_q")
+        return list(vec) if isinstance(vec, list) else None
 
     def scores(
         self,
         query: str,
         docs: list[dict[str, Any]],
-        rrf_k: int = 60,
+        rrf_k: int | None = None,
         namespace: str = "",
+        *,
+        cfg: RetrievalConfig | None = None,
+        graph_scores: dict[str, float] | None = None,
+        doc_id_key: str = "id",
     ) -> list[dict[str, Any]]:
-        """Her belge için BM25, vektör benzerliği ve RRF füzyon skorunu hesaplar."""
+        """Bellek içi (test/çevrimdışı) hibrit motor: BM25, vektör ve isteğe bağlı graf kanallarını saf sıra-tabanlı RRF ile birleştirir."""
         if not docs:
             return []
+        conf = cfg or load_retrieval_config()
+        k_val = conf.rrf_k if rrf_k is None else int(rrf_k)
+
         q_toks = tokens(query)
         d_toks = [tokens(d.get("search_text", d.get("text", ""))) for d in docs]
         lex_scores = bm25(q_toks, d_toks)
@@ -281,22 +307,41 @@ class Hybrid:
             for d in docs
         ]
 
-        lex_order = sorted(range(len(docs)), key=lambda i: (-lex_scores[i], i))
-        vec_order = sorted(range(len(docs)), key=lambda i: (-vec_scores[i], i))
-        lex_rank = {idx: r + 1 for r, idx in enumerate(lex_order)}
-        vec_rank = {idx: r + 1 for r, idx in enumerate(vec_order)}
+        doc_ids = [str(idx) for idx in range(len(docs))]
+        lex_map = {str(i): float(lex_scores[i]) for i in range(len(docs))}
+        vec_map = {str(i): float(vec_scores[i]) for i in range(len(docs))}
+        channels: dict[str, list[str]] = {
+            "lexical": rank_from_scores(doc_ids, lex_map),
+            "vector": rank_from_scores(doc_ids, vec_map),
+        }
+        weights: dict[str, float] = {
+            "lexical": conf.lexical_weight,
+            "vector": conf.vector_weight,
+        }
+        g_by_idx: dict[str, float] = {}
+        if graph_scores:
+            for i, d in enumerate(docs):
+                raw_id = str(d.get(doc_id_key) or d.get("name") or "")
+                g_by_idx[str(i)] = float(graph_scores.get(raw_id, 0.0))
+            channels["graph"] = rank_from_scores(doc_ids, g_by_idx)
+            weights["graph"] = conf.graph_weight
 
+        fused = fuse_ranks(channels=channels, weights=weights, k=k_val, all_doc_ids=doc_ids)
         scored: list[dict[str, Any]] = []
-        for idx, doc in enumerate(docs):
-            rrf = 1.0 / (rrf_k + lex_rank[idx]) + 1.0 / (rrf_k + vec_rank[idx])
-            scored.append({
-                **doc,
+        for did, rrf_val, ranks in fused:
+            idx = int(did)
+            item: dict[str, Any] = {
+                **docs[idx],
                 "bm25": round(lex_scores[idx], 4),
                 "vector": round(vec_scores[idx], 4),
-                "rrf": round(rrf, 6),
+                "rrf": rrf_val,
+                "ranks": ranks,
                 "backend": self.backend,
-            })
-        return sorted(scored, key=lambda x: (-x["rrf"], -x["bm25"], -x["vector"]))
+            }
+            if graph_scores is not None:
+                item["graph_score"] = round(g_by_idx.get(did, 0.0), 5)
+            scored.append(item)
+        return scored
 
     def rank(
         self,
@@ -304,48 +349,78 @@ class Hybrid:
         docs: list[dict[str, Any]],
         top_k: int = 5,
         namespace: str = "",
+        *,
+        cfg: RetrievalConfig | None = None,
     ) -> list[dict[str, Any]]:
-        """Belgeleri RRF skoruna göre sıralar ve en iyi top_k kaydı döndürür."""
-        return self.scores(query, docs, namespace=namespace)[:top_k]
+        """Belgeleri saf RRF skoruna göre sıralar ve en iyi top_k kaydı döndürür."""
+        return self.scores(query, docs, namespace=namespace, cfg=cfg)[:top_k]
 
     def cache_info(self) -> dict[str, Any]:
         """Önbellek kullanım istatistiklerini döndürür."""
-        return {
-            "backend": self.backend,
-            "size": len(self._cache),
-            "hits": self._hits,
-            "misses": self._misses,
-        }
+        with self._cache_lock:
+            return {
+                "backend": self.backend,
+                "size": len(self._cache),
+                "hits": self._hits,
+                "misses": self._misses,
+            }
 
     def clear_cache(self) -> None:
         """Embedding / vektör önbelleğini temizler."""
-        self._cache.clear()
-        self._hits = 0
-        self._misses = 0
+        with self._cache_lock:
+            self._cache.clear()
+            self._hits = 0
+            self._misses = 0
 
     def clear_namespace(self, namespace: str) -> int:
         """Belirli bir şema/ad alanı için önbellekteki vektörleri temizler."""
         ns = namespace or "default"
         prefix = f"{ns}:"
         token = f":{ns}:"
-        keys = [k for k in self._cache if k.startswith(prefix) or token in k]
-        for k in keys:
-            del self._cache[k]
-        return len(keys)
+        with self._cache_lock:
+            keys = [k for k in self._cache if k.startswith(prefix) or token in k]
+            for k in keys:
+                self._cache.pop(k, None)
+            return len(keys)
 
 
-_GRAPH_CACHE: dict[str, kg.BilgiGrafi] = {}
+_GRAPH_CACHE_LOCK = threading.RLock()
+_GRAPH_CACHE: OrderedDict[str, kg.BilgiGrafi] = OrderedDict()
+
+
+def _get_or_build_graph(
+    g_key: str,
+    cat: dict[str, Any],
+    syn_items: list[dict[str, Any]],
+    source_shots: list[dict[str, Any]],
+) -> kg.BilgiGrafi:
+    """Thread-safe LRU Bilgi Grafı önbelleğinden graf getirir veya oluşturup saklar."""
+    with _GRAPH_CACHE_LOCK:
+        cached = _GRAPH_CACHE.get(g_key)
+        if cached is not None:
+            _GRAPH_CACHE.move_to_end(g_key)
+            return cached
+    graph_obj = kg.graf_olustur(cat, synonyms=syn_items, few_shots=source_shots)
+    with _GRAPH_CACHE_LOCK:
+        _GRAPH_CACHE[g_key] = graph_obj
+        _GRAPH_CACHE.move_to_end(g_key)
+        while len(_GRAPH_CACHE) > MAX_GRAPH_CACHE_SIZE:
+            _GRAPH_CACHE.popitem(last=False)
+    return graph_obj
 
 
 def invalidate_schema_cache(schema_name: str) -> int:
-    """Paylaşımlı Hybrid ve Bilgi Grafı önbelleklerindeki ilgili şema girişlerini anında temizler."""
+    """Paylaşımlı Hybrid ve Bilgi Grafı önbelleklerindeki ilgili şema girişlerini thread-safe temizler."""
     ns = schema_name or "default"
-    g_keys = [k for k in _GRAPH_CACHE if k == ns or k.startswith(f"{ns}:")]
-    for gk in g_keys:
-        del _GRAPH_CACHE[gk]
-    if _SHARED_HYBRID is None:
-        return len(g_keys)
-    return _SHARED_HYBRID.clear_namespace(schema_name) + len(g_keys)
+    with _GRAPH_CACHE_LOCK:
+        g_keys = [k for k in _GRAPH_CACHE if k == ns or k.startswith(f"{ns}:")]
+        for gk in g_keys:
+            _GRAPH_CACHE.pop(gk, None)
+        removed_graphs = len(g_keys)
+    hybrid_ref = _SHARED_HYBRID
+    if hybrid_ref is None:
+        return removed_graphs
+    return hybrid_ref.clear_namespace(schema_name) + removed_graphs
 
 
 def graph_expand(selected_tables: list[str], fks: list[dict[str, str]]) -> dict[str, Any]:
@@ -386,6 +461,68 @@ def sample_questions_for_catalog(catalog_data: dict[str, Any] | None = None) -> 
     return questions
 
 
+def _rank_candidates(
+    *,
+    query: str,
+    docs: list[dict[str, Any]],
+    doc_type: str,
+    schema_name: str,
+    namespace: str,
+    engine: Hybrid,
+    cfg: RetrievalConfig,
+    use_pgvector: bool,
+    dsn: str | None = None,
+    graph_scores: dict[str, float] | None = None,
+    doc_id_key: str = "id",
+    top_k: int = 10,
+) -> list[dict[str, Any]]:
+    """Ana yolda PostgreSQL `pgvector` + FTS/trigram, test/çevrimdışı ortamda bellek içi saf RRF çalıştırır."""
+    if not docs:
+        return []
+    if use_pgvector:
+        q_emb = engine.encode_query(query)
+        sql_hits = pgvector_store.search_hybrid_sql(
+            schema_name=schema_name,
+            doc_type=doc_type,
+            query_text=query,
+            query_embedding=q_emb,
+            top_k=max(top_k, 10),
+            cfg=cfg,
+            dsn=dsn,
+        )
+        if sql_hits:
+            if not graph_scores:
+                return sql_hits[:top_k]
+            hit_ids = [str(i) for i in range(len(sql_hits))]
+            lex_ids = [str(i) for i, h in enumerate(sql_hits) if h.get("lexical_rank")]
+            vec_ids = [str(i) for i, h in enumerate(sql_hits) if h.get("vector_rank")]
+            lex_ids.sort(key=lambda i: int(sql_hits[int(i)]["lexical_rank"]))
+            vec_ids.sort(key=lambda i: int(sql_hits[int(i)]["vector_rank"]))
+            g_map = {str(i): float(graph_scores.get(str(sql_hits[i].get(doc_id_key) or sql_hits[i].get("doc_key") or ""), 0.0)) for i in range(len(sql_hits))}
+            fused = fuse_ranks(
+                channels={"lexical": lex_ids, "vector": vec_ids, "graph": rank_from_scores(hit_ids, g_map)},
+                weights={"lexical": cfg.lexical_weight, "vector": cfg.vector_weight, "graph": cfg.graph_weight},
+                k=cfg.rrf_k,
+                all_doc_ids=hit_ids,
+            )
+            out: list[dict[str, Any]] = []
+            for did, rrf_val, ranks in fused[:top_k]:
+                item = dict(sql_hits[int(did)])
+                item["rrf"] = rrf_val
+                item["ranks"] = ranks
+                item["graph_score"] = round(g_map.get(did, 0.0), 5)
+                out.append(item)
+            return out
+    return engine.scores(
+        query,
+        docs,
+        namespace=namespace,
+        cfg=cfg,
+        graph_scores=graph_scores,
+        doc_id_key=doc_id_key,
+    )[:top_k]
+
+
 def retrieve(
     question: str,
     live_schema: dict[str, Any] | None = None,
@@ -397,7 +534,9 @@ def retrieve(
     memo_answer: str | None = None,
     value_matches: list[dict[str, Any]] | None = None,
     conversation_history: list[dict[str, Any]] | None = None,
-    use_graph_rag: bool = True,
+    use_graph_rag: bool | None = None,
+    retrieval_cfg: RetrievalConfig | None = None,
+    dsn: str | None = None,
 ) -> dict[str, Any]:
     """7 adımlı dinamik RAG sürecini (RAG-01..RAG-04) çalıştırır ve Context Builder 2.0 üzerinden bağlam üretir."""
     from sqldene import baglam as context
@@ -484,7 +623,24 @@ def retrieve(
                 "description": cinfo.get("description", ""),
                 "search_text": f"{tname} {cname} {role_hint} {tinfo.get('description', '')} {cinfo.get('description', '')} {sem_tags} {sample_str}",
             })
-    ranked_cols = engine.rank(expanded_q, col_docs, top_k=top_k_cols, namespace=schema_name)
+    cfg = retrieval_cfg or load_retrieval_config()
+    eff_graph = cfg.graph_enabled_default if use_graph_rag is None else bool(use_graph_rag)
+    use_pgvector = (
+        cfg.backend == "pgvector"
+        or (cfg.backend == "auto" and hybrid is None and pgvector_store.is_pgvector_available(dsn=dsn))
+    )
+    ranked_cols = _rank_candidates(
+        query=expanded_q,
+        docs=col_docs,
+        doc_type="column",
+        schema_name=schema_name,
+        namespace=schema_name,
+        engine=engine,
+        cfg=cfg,
+        use_pgvector=use_pgvector,
+        dsn=dsn,
+        top_k=top_k_cols,
+    )
 
     # 3. Dinamik Şema Budama: Yalnızca soruyla en ilişkili tabloları seç
     selected_tables = list(seed_tables)
@@ -498,7 +654,7 @@ def retrieve(
     join_plan = graph_expand(selected_tables, cat.get("foreign_keys", []))
     final_tables = list(dict.fromkeys(selected_tables + join_plan.get("tables", [])))
 
-    # 4b. Graph RAG: Çok-tipli Bilgi Grafı üzerinden PPR yayılımı ile bağlı kural/KPI/örnek skorları
+    # 4b. Opsiyonel Graph RAG: Çok-tipli Bilgi Grafı üzerinden rank-normalize PPR yayılımı
     _INACTIVE_STAGES = {"ONERILDI", "GUVENLIK_DOGRULANDI", "CALISTIRMA_DOGRULANDI", "ANLAMSAL_INCELEME", "ONAYLANDI"}
     raw_shots = (
         cat.get("few_shots") or profiles.synthesize_few_shots(schema_name, cat)
@@ -511,33 +667,29 @@ def retrieve(
     ]
     ns_id = sema_kimligi_uret(cat)
     graph_res: dict[str, Any] = {"enabled": False}
-    if use_graph_rag:
+    if eff_graph:
         g_key = f"{schema_name}:{ns_id}"
-        graph_obj = _GRAPH_CACHE.get(g_key)
-        if graph_obj is None:
-            graph_obj = kg.graf_olustur(cat, synonyms=syn_items, few_shots=source_shots)
-            if len(_GRAPH_CACHE) >= 32:
-                del _GRAPH_CACHE[next(iter(_GRAPH_CACHE))]
-            _GRAPH_CACHE[g_key] = graph_obj
+        graph_obj = _get_or_build_graph(g_key, cat, syn_items, source_shots)
 
         seed_weights: dict[str, float] = {}
         for stbl in seed_tables:
-            seed_weights[f"table:{stbl}"] = seed_weights.get(f"table:{stbl}", 0.0) + 1.0
-        for col in ranked_cols[:6]:
+            seed_weights[f"table:{stbl}"] = seed_weights.get(f"table:{stbl}", 0.0) + cfg.seed_table_weight
+        for rank_idx, col in enumerate(ranked_cols[:6], start=1):
             ck = f"column:{col['table']}.{col['column']}"
-            seed_weights[ck] = seed_weights.get(ck, 0.0) + max(0.25, float(col.get("rrf", 0.02)) * 20.0)
+            rank_w = cfg.seed_column_weight / float(rank_idx)
+            seed_weights[ck] = seed_weights.get(ck, 0.0) + rank_w
         for lnk in links[:6]:
             sk = f"synonym:{str(lnk.get('phrase', '')).strip().lower()}"
             if sk in graph_obj.nodes:
-                seed_weights[sk] = seed_weights.get(sk, 0.0) + 0.7
+                seed_weights[sk] = seed_weights.get(sk, 0.0) + cfg.seed_synonym_weight
         if not seed_weights:
             for ftbl in final_tables[:3]:
-                seed_weights[f"table:{ftbl}"] = 0.8
+                seed_weights[f"table:{ftbl}"] = cfg.seed_fallback_weight
 
         yayilim_out = graph_obj.yayilim(seed_weights)
         graph_res = {"enabled": True, **yayilim_out}
 
-    # 5. En fazla 3 ilgili iş kuralını seç (özel şema ise profil kurallarından + Graph RAG skoru)
+    # 5. En fazla 3 ilgili iş kuralını saf sıra-tabanlı RRF ile seç
     rule_docs = [
         {
             **r,
@@ -545,20 +697,23 @@ def retrieve(
         }
         for r in cat.get("business_rules", [])
     ]
-    if rule_docs:
-        scored_rules = engine.scores(expanded_q, rule_docs, namespace=schema_name)
-        r_map = graph_res.get("rule_scores") or {}
-        if graph_res.get("enabled") and r_map:
-            for r in scored_rules:
-                g_sc = float(r_map.get(str(r.get("id", "")), 0.0))
-                r["graph_score"] = round(g_sc, 5)
-                r["rrf"] = round(float(r.get("rrf", 0.0)) + 0.025 * g_sc, 6)
-            scored_rules.sort(key=lambda x: (-x["rrf"], -x["bm25"], -x["vector"]))
-        selected_rules = scored_rules[:top_k_rules]
-    else:
-        selected_rules = []
+    r_map = (graph_res.get("rule_scores") or {}) if graph_res.get("enabled") else None
+    selected_rules = _rank_candidates(
+        query=expanded_q,
+        docs=rule_docs,
+        doc_type="rule",
+        schema_name=schema_name,
+        namespace=schema_name,
+        engine=engine,
+        cfg=cfg,
+        use_pgvector=use_pgvector,
+        dsn=dsn,
+        graph_scores=r_map,
+        doc_id_key="id",
+        top_k=top_k_rules,
+    )
 
-    # 5b. Onaylı Semantik KPI'ları Hybrid Retrieval + Graph RAG ile seç ve ilgili tabloları garantiye al
+    # 5b. Onaylı Semantik KPI'ları saf sıra-tabanlı RRF ile seç (magic eşik yok, yalnızca rank tabanlı)
     approved_kpis = [k for k in cat.get("kpis", []) if k.get("approved")]
     kpi_docs = [
         {
@@ -567,22 +722,27 @@ def retrieve(
         }
         for k in approved_kpis
     ]
-    if kpi_docs:
-        scored_kpis = engine.scores(expanded_q, kpi_docs, namespace=schema_name)
-        k_map = graph_res.get("kpi_scores") or {}
-        if graph_res.get("enabled") and k_map:
-            for k in scored_kpis:
-                kid = str(k.get("id") or k.get("name") or "")
-                g_sc = float(k_map.get(kid, 0.0))
-                k["graph_score"] = round(g_sc, 5)
-                k["rrf"] = round(float(k.get("rrf", 0.0)) + 0.03 * g_sc, 6)
-            scored_kpis.sort(key=lambda x: (-x["rrf"], -x["bm25"], -x["vector"]))
-        selected_kpis = [
-            k for k in scored_kpis
-            if k.get("bm25", 0) > 0 or k.get("vector", 0) >= 0.68 or k.get("graph_score", 0) >= 0.03
-        ][:3]
-    else:
-        selected_kpis = []
+    k_map = (graph_res.get("kpi_scores") or {}) if graph_res.get("enabled") else None
+    scored_kpis = _rank_candidates(
+        query=expanded_q,
+        docs=kpi_docs,
+        doc_type="kpi",
+        schema_name=schema_name,
+        namespace=schema_name,
+        engine=engine,
+        cfg=cfg,
+        use_pgvector=use_pgvector,
+        dsn=dsn,
+        graph_scores=k_map,
+        doc_id_key="id",
+        top_k=max(cfg.kpi_top_k, cfg.kpi_rank_cutoff),
+    )
+    selected_kpis = [
+        k for k in scored_kpis
+        if k.get("bm25", 0) > 0
+        or int((k.get("ranks") or {}).get("vector", cfg.kpi_rank_cutoff + 1)) <= cfg.kpi_rank_cutoff
+        or int((k.get("ranks") or {}).get("graph", cfg.kpi_rank_cutoff + 1)) <= cfg.kpi_rank_cutoff
+    ][: cfg.kpi_top_k]
     kpi_added = False
     for kpi in selected_kpis:
         for kt in kpi.get("tables", []):
@@ -593,7 +753,7 @@ def retrieve(
         join_plan = graph_expand(final_tables, cat.get("foreign_keys", []))
         final_tables = list(dict.fromkeys(final_tables + join_plan.get("tables", [])))
 
-    # 6. RAG-04: Yalnızca AKTIF (veya yaşam döngüsü alanı olmayan yerleşik) örnekleri seç
+    # 6. RAG-04: Yalnızca AKTIF örnekleri saf sıra-tabanlı RRF ile seç
     shot_docs = [
         {
             **fs,
@@ -602,18 +762,21 @@ def retrieve(
         for fs in source_shots
         if knowledge.normalized(fs.get("question", "")) != q_norm
     ]
-    if shot_docs:
-        scored_shots = engine.scores(expanded_q, shot_docs, namespace=ns_id)
-        f_map = graph_res.get("fewshot_scores") or {}
-        if graph_res.get("enabled") and f_map:
-            for fs in scored_shots:
-                g_sc = float(f_map.get(str(fs.get("id", "")), 0.0))
-                fs["graph_score"] = round(g_sc, 5)
-                fs["rrf"] = round(float(fs.get("rrf", 0.0)) + 0.02 * g_sc, 6)
-            scored_shots.sort(key=lambda x: (-x["rrf"], -x["bm25"], -x["vector"]))
-        selected_shots = scored_shots[:top_k_shots]
-    else:
-        selected_shots = []
+    f_map = (graph_res.get("fewshot_scores") or {}) if graph_res.get("enabled") else None
+    selected_shots = _rank_candidates(
+        query=expanded_q,
+        docs=shot_docs,
+        doc_type="few_shot",
+        schema_name=schema_name,
+        namespace=ns_id,
+        engine=engine,
+        cfg=cfg,
+        use_pgvector=use_pgvector,
+        dsn=dsn,
+        graph_scores=f_map,
+        doc_id_key="id",
+        top_k=top_k_shots,
+    )
 
     # 7. Bilgileri context.py (Context Builder 2.0) aracılığıyla bağlam haline getir
     ctx = context.build_context(
@@ -633,7 +796,8 @@ def retrieve(
         mode=mode,
         memo_answer=memo_answer,
     )
-    ctx["rag_backend"] = engine.backend
+    ctx["rag_backend"] = "pgvector" if use_pgvector else engine.backend
+    ctx["retrieval_config"] = cfg.model_dump()
     ctx["gercek_e5_mi"] = engine.backend == "e5_local"
     ctx["e5_uyari"] = (
         "" if engine.backend == "e5_local"

@@ -97,7 +97,7 @@ def incele(
                     "secenekler": llm_secenek or adaylar,
                     "kaynak": "aktif_llm_denetimi",
                 }
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
         return fail_closed
 
     return fail_closed

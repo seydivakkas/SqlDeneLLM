@@ -28,7 +28,9 @@ def yeni_sorgu_id() -> str:
 
 def baglanti_kimligi_uret(dsn: str | None = None) -> str:
     """Parola/DSN sızdırmadan bağlantı için deterministik kısa karma kimliği üretir."""
-    hedef = str(dsn or runtime.DEFAULT_DSN or "local_pg")
+    import os
+
+    hedef = str(dsn or os.getenv("SQLDENE_READER_DSN", "") or "unset_pg")
     return "PG-" + hashlib.sha256(hedef.encode("utf-8", errors="ignore")).hexdigest()[:10]
 
 
@@ -43,20 +45,27 @@ def sema_parmak_izi_uret(catalog_data: dict[str, Any] | None) -> str:
     return "SCM-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
 
 
+ONAY_SURESI_SN = 600
+
+
 def onay_parmak_izi(
-    sql: str,
+    sql: str | runtime.ValidatedSQL,
     sorgu_id: str,
     baglanti_kimligi: str,
     sema_surumu: str,
 ) -> str:
     """Onaylanan SQL, sorgu kimliği, bağlantı ve şema sürümünü bağlayan parmak izi üretir."""
+    raw_sql = sql.sql if isinstance(sql, runtime.ValidatedSQL) else str(sql or "")
     payload = "|".join([
-        " ".join(str(sql or "").split()),
+        " ".join(raw_sql.split()),
         str(sorgu_id or ""),
         str(baglanti_kimligi or ""),
         str(sema_surumu or ""),
     ])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+_onay_parmak_izi_hesapla = onay_parmak_izi
 
 
 def _sonuc_paketi(
@@ -142,6 +151,10 @@ def sorgu_hazirla(
     onay_gerekli: bool = True,
     explain_kontrol: bool = False,
     sorgu_id: str | None = None,
+    use_graph_rag: bool = True,
+    onay_suresi_sn: int = ONAY_SURESI_SN,
+    gate_result: dict[str, Any] | None = None,
+    otomatik_onar: bool = False,
 ) -> dict[str, Any]:
     """Merkezi sorgu hazırlama hattı: güvenlik, takip, RAG, CB11, SQL üretimi, AST, kural ve EXPLAIN."""
     t0 = time.perf_counter()
@@ -199,16 +212,23 @@ def sorgu_hazirla(
         resolved_q = str(takip_res.get("resolved_question") or resolved_q).strip()
 
     # 3. Çözümlenmiş soru güvenlik ve belirsizlik denetimi
-    cozum_kapi = runtime.inspect_question(
-        resolved_q,
-        catalog_data=cat,
-        use_llm_fallback=use_llm_ambiguity,
-        model=chosen_model,
-        ollama_url=ollama_url,
-        has_followup_context=is_followup,
-        konusma_turlari=conversation_history if is_followup else [],
-        hucre_eslesmeleri=value_matches,
-    )
+    if (
+        gate_result is not None
+        and gate_result.get("status") == "OK"
+        and gate_result.get("_gate_sig") == runtime._gate_signature(resolved_q, cat)
+    ):
+        cozum_kapi = gate_result
+    else:
+        cozum_kapi = runtime.inspect_question(
+            resolved_q,
+            catalog_data=cat,
+            use_llm_fallback=use_llm_ambiguity,
+            model=chosen_model,
+            ollama_url=ollama_url,
+            has_followup_context=is_followup,
+            konusma_turlari=conversation_history if is_followup else [],
+            hucre_eslesmeleri=value_matches,
+        )
     if cozum_kapi.get("status") != "OK":
         hedef = dm.turkce_duruma_cevir(cozum_kapi.get("status"))
         if hedef not in {dm.SorguDurumu.REDDEDILDI, dm.SorguDurumu.NETLESTIRME_GEREKLI}:
@@ -239,8 +259,9 @@ def sorgu_hazirla(
             memo_answer=resolved_memo,
             value_matches=value_matches,
             conversation_history=conversation_history,
+            use_graph_rag=use_graph_rag,
         )
-    except Exception as exc:
+    except (KeyError, ValueError, TypeError, RuntimeError, OSError) as exc:
         izleyici.gecis_yap(dm.SorguDurumu.BILGI_GETIRME_BASARISIZ, neden=str(exc))
         return _paket(hata=f"RAG bilgi getirme hatası: {exc}")
 
@@ -274,26 +295,52 @@ def sorgu_hazirla(
     sql = runtime.normalize_pg_dialect(raw_sql, cat)
     izleyici.gecis_yap(dm.SorguDurumu.SQL_URETILDI)
 
-    # 7. SQLGlot AST doğrulaması ve iş kuralı denetimi
-    val = runtime.validate(sql, cat)
-    if not val.get("valid"):
-        izleyici.gecis_yap(dm.SorguDurumu.DOGRULAMA_BASARISIZ, neden=val.get("error", ""))
-        return _paket(
-            hata=val.get("error", "SQL doğrulaması başarısız."),
-            uretilen_sql=sql,
-            baglam=ctx,
-            dogrulama_sonucu=val,
-        )
+    # 7. SQLGlot AST doğrulaması (`ValidatedSQL`), isteğe bağlı 1 adımlı onarım ve iş kuralı denetimi
+    try:
+        v_sql = runtime.validate_sql(sql, cat)
+        val = runtime.validate(v_sql.sql, cat)
+    except runtime.InvalidSQLError as exc:
+        if otomatik_onar:
+            rep = runtime.repair_sql(
+                resolved_q,
+                bad_sql=sql,
+                error=str(exc),
+                ctx=ctx,
+                catalog_data=cat,
+                model=chosen_model,
+                ollama_url=ollama_url,
+                max_attempts=1,
+            )
+            if rep.get("status") == "SQL_READY" and rep.get("sql"):
+                sql = str(rep["sql"])
+                v_sql = runtime.validate_sql(sql, cat)
+                val = runtime.validate(v_sql.sql, cat)
+            else:
+                izleyici.gecis_yap(dm.SorguDurumu.DOGRULAMA_BASARISIZ, neden=str(rep.get("error") or exc))
+                return _paket(
+                    hata=str(rep.get("error") or exc),
+                    uretilen_sql=str(rep.get("sql") or sql),
+                    baglam=ctx,
+                    dogrulama_sonucu={"valid": False, "error": str(rep.get("error") or exc)},
+                )
+        else:
+            izleyici.gecis_yap(dm.SorguDurumu.DOGRULAMA_BASARISIZ, neden=str(exc))
+            return _paket(
+                hata=str(exc),
+                uretilen_sql=sql,
+                baglam=ctx,
+                dogrulama_sonucu={"valid": False, "error": str(exc)},
+            )
 
     custom_rules = cat.get("business_rules", []) if schema_name != "lab" else None
-    warnings = rule_linter.lint_sql(resolved_q, sql, schema_name=schema_name, custom_rules=custom_rules)
+    warnings = rule_linter.lint_sql(resolved_q, v_sql.sql, schema_name=schema_name, custom_rules=custom_rules)
     kritik = [w for w in warnings if str(w.get("severity", "")).upper() in {"CRITICAL", "ZORUNLU", "ERROR"}]
     if kritik:
         msg = "; ".join(str(w.get("message") or w.get("rule_id") or "") for w in kritik)
         izleyici.gecis_yap(dm.SorguDurumu.IS_KURALI_IHLALI, neden=msg)
         return _paket(
             hata=msg,
-            uretilen_sql=sql,
+            uretilen_sql=v_sql.sql,
             baglam=ctx,
             dogrulama_sonucu=val,
             kural_uyarilari=warnings,
@@ -301,7 +348,7 @@ def sorgu_hazirla(
 
     # 8. İsteğe bağlı EXPLAIN maliyet kontrolü
     if explain_kontrol:
-        exp_res = runtime.explain_cost_check(sql, dsn=dsn)
+        exp_res = runtime.explain_cost_check(v_sql, dsn=dsn)
         if not exp_res.get("ok"):
             ex_durum = (
                 dm.SorguDurumu.MALIYET_SINIRI_ASILDI
@@ -311,7 +358,7 @@ def sorgu_hazirla(
             izleyici.gecis_yap(ex_durum, neden=exp_res.get("error", ""))
             return _paket(
                 hata=exp_res.get("error", "EXPLAIN başarısız."),
-                uretilen_sql=sql,
+                uretilen_sql=v_sql.sql,
                 baglam=ctx,
                 dogrulama_sonucu=val,
                 kural_uyarilari=warnings,
@@ -322,12 +369,14 @@ def sorgu_hazirla(
     ekstra_alanlar: dict[str, Any] = {
         "router": route_decision,
         "_izleyici": izleyici,
-        "onay_parmak_izi": onay_parmak_izi(sql, qid, conn_id, schema_ver),
+        "validated_sql": v_sql,
+        "onay_parmak_izi": _onay_parmak_izi_hesapla(v_sql, qid, conn_id, schema_ver),
+        "onay_son_gecerlilik_ts": time.time() + max(1, int(onay_suresi_sn)),
     }
     if memo_fallback:
         ekstra_alanlar["memo_fallback"] = memo_fallback
     return _paket(
-        uretilen_sql=sql,
+        uretilen_sql=v_sql.sql,
         baglam=ctx,
         dogrulama_sonucu=val,
         kural_uyarilari=warnings,
@@ -336,12 +385,51 @@ def sorgu_hazirla(
     )
 
 
+def explain_onizle(
+    sql: str | runtime.ValidatedSQL,
+    *,
+    dsn: str | None = None,
+    catalog_data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Önizleme kartı için SQL'i `ValidatedSQL` olarak doğrulayıp EXPLAIN planını döndürür."""
+    try:
+        v_sql = runtime.validate_sql(sql, catalog_data)
+    except runtime.InvalidSQLError as exc:
+        return {"checked": False, "ok": False, "over_limit": False, "status": "DOGRULAMA_BASARISIZ", "error": str(exc)}
+    return runtime.explain_cost_check(v_sql, dsn=dsn)
+
+
+def tablo_onizle(
+    schema_name: str,
+    table_name: str,
+    *,
+    limit: int = 30,
+    dsn: str | None = None,
+    catalog_data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """PostgreSQL Veri Merkezi için salt okunur tablo önizlemesini merkezi orkestrasyondan geçirir."""
+    safe_limit = max(1, min(100, int(limit)))
+    raw_sql = f"SELECT * FROM {schema_name}.{table_name} LIMIT {safe_limit};"
+    v_sql = runtime.validate_sql(raw_sql, catalog_data)
+    qid = yeni_sorgu_id()
+    izleyici = dm.SorguDurumIzleyici(qid, dm.SorguDurumu.SORU_ALINDI)
+    izleyici.gecis_yap(dm.SorguDurumu.SQL_HAZIR)
+    izleyici.gecis_yap(dm.SorguDurumu.CALISTIRILIYOR)
+    exec_res = runtime.execute(v_sql, dsn=dsn, allow_demo=False, catalog_data=catalog_data)
+    if int(exec_res.get("row_count") or 0) == 0:
+        izleyici.gecis_yap(dm.SorguDurumu.VERI_BULUNAMADI)
+    else:
+        izleyici.gecis_yap(dm.SorguDurumu.CEVAPLANDI, gercek_yurutme=True)
+    return {**exec_res, "sorgu_id": qid, "durum": izleyici.durum.value, "gecisler": list(izleyici.gecisler)}
+
+
 def sorgu_yurut(
     hazirlik: dict[str, Any],
     *,
     onaylandi: bool = False,
     iptal_edildi: bool = False,
     duzenlenmis_sql: str | None = None,
+    onay_parmak_izi: str | None = None,
     beklenen_onay_parmak_izi: str | None = None,
     catalog_data: dict[str, Any] | None = None,
     dsn: str | None = None,
@@ -417,27 +505,43 @@ def sorgu_yurut(
         izleyici.gecis_yap(dm.SorguDurumu.DEMO_REFERANSI)
         return _cikti(onay_st="demo_referansi")
 
-    if beklenen_onay_parmak_izi is not None and duzenlenmis_sql is None:
-        guncel_iz = onay_parmak_izi(
+    beklenen_iz = onay_parmak_izi if onay_parmak_izi is not None else beklenen_onay_parmak_izi
+    son_gecerlilik_ts = hazirlik.get("onay_son_gecerlilik_ts")
+    if son_gecerlilik_ts is not None and time.time() > float(son_gecerlilik_ts):
+        hata_mesaji = "Onay parmak izi süresi doldu; lütfen sorguyu yeniden önizleyip onaylayın."
+        izleyici.gecis_yap(dm.SorguDurumu.DOGRULAMA_BASARISIZ, neden=hata_mesaji)
+        return _cikti(hata=hata_mesaji, onay_st="reddedildi")
+
+    if beklenen_iz is not None:
+        guncel_iz = _onay_parmak_izi_hesapla(
             sql_raw,
             qid,
             str(hazirlik.get("baglanti_kimligi") or ""),
             str(hazirlik.get("sema_surumu") or ""),
         )
-        if guncel_iz != beklenen_onay_parmak_izi:
+        if guncel_iz != beklenen_iz:
             hata_mesaji = "Onay parmak izi uyuşmuyor; SQL, bağlantı veya şema değişmiş olabilir."
             izleyici.gecis_yap(dm.SorguDurumu.DOGRULAMA_BASARISIZ, neden=hata_mesaji)
             return _cikti(hata=hata_mesaji, onay_st="reddedildi")
 
-    if duzenlenmis_sql is not None:
-        val = runtime.validate(sql_raw, catalog_data)
-        if not val.get("valid"):
-            izleyici.gecis_yap(dm.SorguDurumu.DOGRULAMA_BASARISIZ, neden=val.get("error", ""))
-            return _cikti(hata=val.get("error", "Düzenlenen SQL doğrulanamadı."), onay_st="reddedildi")
+    try:
+        v_sql = (
+            hazirlik["validated_sql"]
+            if (
+                duzenlenmis_sql is None
+                and isinstance(hazirlik.get("validated_sql"), runtime.ValidatedSQL)
+                and hazirlik["validated_sql"].sql == sql_raw
+            )
+            else runtime.validate_sql(sql_raw, catalog_data)
+        )
+    except runtime.InvalidSQLError as exc:
+        izleyici.gecis_yap(dm.SorguDurumu.DOGRULAMA_BASARISIZ, neden=str(exc))
+        return _cikti(hata=str(exc), onay_st="reddedildi")
 
     izleyici.gecis_yap(dm.SorguDurumu.CALISTIRILIYOR)
+
     try:
-        exec_res = runtime.execute(sql_raw, dsn=dsn, allow_demo=allow_demo, catalog_data=catalog_data)
+        exec_res = runtime.execute(v_sql, dsn=dsn, allow_demo=allow_demo, catalog_data=catalog_data)
     except runtime.DatabaseUnavailableError as exc:
         izleyici.gecis_yap(dm.SorguDurumu.VERITABANINA_ERISILEMIYOR, neden=str(exc))
         return _cikti(hata=str(exc), onay_st="onaylandi")

@@ -2,7 +2,7 @@
 
 ![License: All Rights Reserved](https://img.shields.io/badge/license-All%20Rights%20Reserved-red?style=flat-square)
 
-Tamamen yerel çalışan, API anahtarı gerektirmeyen **Türkçe Text-to-SQL**, **4 bileşenli RAG + Bilgi Grafı (Graph RAG)**, **Context Builder 2.0 (CB01–CB12)**, **MeMo (LoRA Kurumsal Bellek)** ve **16 sayfalı Streamlit TRSQL Studio** platformu.
+Tamamen yerel çalışan, API anahtarı gerektirmeyen **Türkçe Text-to-SQL**, **4 bileşenli RAG + deneysel Bilgi Grafı (Graph RAG)**, **deterministik iş kuralları & Context Builder 2.0 (CB01–CB12)** ve **16 sayfalı Streamlit TRSQL Studio** platformu. (MeMo LoRA modülü deneyseldir ve varsayılan olarak kapalıdır: `ENABLE_EXPERIMENTAL_MEMO=false`.)
 
 ![TRSQL Studio 16 Sayfalık Canlı Demo](docs/tanitim/trsql_demo.gif)
 
@@ -28,9 +28,11 @@ Elinde dev bir **oyuncak kütüphanesi** (şirketin Excel/CSV tabloları ve veri
 | RAG-02 | Hybrid Retrieval (BM25 + yerel `multilingual-e5-small` / Trigram + RRF) |
 | RAG-03 | Foreign Key Graph (BFS en kısa JOIN yolu) |
 | RAG-04 | Few-Shot Retrieval (60 soru–SQL örneği) |
-| Bilgi Grafı (Graph RAG) | Saf Python çok-tipli PPR yayılımı (`sqldene/bilgi_grafi.py`, `<5 ms`, sıfır dış servis) |
-| MeMo | Deneysel; `E2` modunda MeMo esinli LoRA kurumsal bellek (adapter yoksa `E1` yoluna düşer) |
+| Bilgi Grafı (Graph RAG) | Deneysel; saf Python çok-tipli PPR yayılımı (`sqldene/bilgi_grafi.py`, sıfır dış servis; doğruluk katkısı henüz ölçülmedi) |
+| MeMo | Deneysel / varsayılan kapalı (`ENABLE_EXPERIMENTAL_MEMO=false`); diskte eğitilmiş adapter yok, üretim yolunda kullanılmaz |
 | Çalışma Ortamı | Tamamen yerel (API anahtarı kullanılmaz) |
+
+> **Ölçüm Durumu (Dürüstlük Notu):** RAG, Bilgi Grafı (Graph RAG) ve deneysel MeMo katmanlarının canlı yerel LLM (`Qwen3.5-4B`) üzerindeki doğruluk artışı bu denetimde **henüz ölçülmemiştir (`ÖLÇÜLMEDİ`)**. Üretim yolunda doğruluk garantisi iddia edilmez; deterministik iş kuralları ve onaylı KPI'lar şema profilinden (`data/profiles/*.json`) okunur.
 
 ## Klasör Yapısı
 
@@ -106,17 +108,17 @@ RAG-01 kavram eşleme düzenleyici, BM25 + E5 + RRF skorları ve **Bilgi Grafı 
 
 ![10 · RAG Bilgi Merkezi](docs/tanitim/ekran_goruntuleri/10.png)
 
-#### 11 · MeMo ve Context Builder 2.0
-Deneysel MeMo LoRA bellek durumu ve Context Builder 2.0 (`CB01–CB12`) token bütçesi/çelişki adımları.
+#### 11 · İş Kuralları ve Context Builder 2.0
+Deterministik iş kuralları, onaylı semantik KPI tanımları, Context Builder 2.0 (`CB01–CB12`) token bütçesi/çelişki adımları ve varsayılan kapalı deneysel MeMo bayrak durumu.
 
-![11 · MeMo ve Context Builder 2.0](docs/tanitim/ekran_goruntuleri/11.png)
+![11 · İş Kuralları ve Context Builder 2.0](docs/tanitim/ekran_goruntuleri/11.png)
 
 ---
 
 ### Sorgu ve Analiz (L6–L9)
 
 #### 12 · Türkçe Sorgu Laboratuvarı
-Dinamik netleştirme kartı, 3 turlu takip sorusu, `E0/E1/E2` yan yana karşılaştırma, SQLGlot + EXPLAIN doğrulaması ve insan onaylı yürütme.
+Dinamik netleştirme kartı, 3 turlu takip sorusu, `E0/E1` yan yana karşılaştırma (`E2` deneysel/varsayılan kapalı), SQLGlot + EXPLAIN doğrulaması ve insan onaylı yürütme.
 
 ![12 · Türkçe Sorgu Laboratuvarı](docs/tanitim/ekran_goruntuleri/12.png)
 
@@ -140,7 +142,7 @@ PostgreSQL `Decimal` destekli dinamik Plotly grafikleri, veriye dayalı Türkçe
 ![15 · Benchmark ve 100 Sorgu Test Lab](docs/tanitim/ekran_goruntuleri/15.png)
 
 #### 16 · Sistem Durumu
-PostgreSQL 16, yerel Ollama modelleri, yerel E5 ve deneysel MeMo adapter sağlık kontrolleri.
+PostgreSQL 16, yerel Ollama modelleri, yerel E5 ve deneysel MeMo bayrak durumu sağlık kontrolleri.
 
 ![16 · Sistem Durumu](docs/tanitim/ekran_goruntuleri/16.png)
 
@@ -152,12 +154,28 @@ docker compose up -d
 streamlit run uygulama.py
 ```
 
-MeMo LoRA eğitimi için ek bağımlılıklar:
+*(İsteğe bağlı / deneysel)* MeMo LoRA eğitimi için ek bağımlılıklar (varsayılan kapalı, `ENABLE_EXPERIMENTAL_MEMO=true` gerektirir; doğruluk katkısı henüz ölçülmemiştir):
 
 ```bash
 python -m pip install -r requirements-memo.txt
 python -m sqldene.yansima_uretimi
 ```
+
+## Bilimsel Değerlendirme ve Canlı Benchmark (`scripts/run_eval.py`)
+
+Bu bölüm yalnızca `python scripts/run_eval.py --update-docs` çıktısından otomatik güncellenir; canlı Ollama + PostgreSQL koşusu yapılmayan değerler açıkça `OLCULMEDI` olarak kalır.
+
+<!-- EVAL_RESULTS:START -->
+**Son Değerlendirme Zamanı (UTC):** `2026-12-20T07:07:19Z`  
+**Durum:** `OLCULMEDI` — PostgreSQL erişimi yok (DSN tanımlı değil: SQLDENE_ADMIN_DSN ortam değişkeni tanımlı değil. Lütfen .env.example dosyasındaki şablona göre ayarlayın veya açıkça dsn parametresi verin.)  
+**Model:** `qwen3.5:4b` | **Tekrar:** `1` | **Şemalar (3):** `clinic_eval, hr_eval, lab` | **Toplam Vaka:** `45` | **Sızıntı Kapısı:** `GECTI (0 ihlal)`
+
+| Mod | Durum | EX | EM | Latency p50 | Latency p95 | Repair Recovery | False-Clarify | Missed-Clarify |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `E0` | `OLCULMEDI` | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI |
+| `E1` | `OLCULMEDI` | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI |
+| `E1+graph` | `OLCULMEDI` | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI |
+<!-- EVAL_RESULTS:END -->
 
 ## Lisans
 

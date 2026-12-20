@@ -22,3 +22,12 @@
 ## 3. Doğrulama
 
 - `tests/test_faz11_13_yurutme_yukleme_memo.py::test_memo_deneysel_etiket_ve_erisilemiyor_durumu`
+- `tests/test_faz11_13_yurutme_yukleme_memo.py::test_memo_feature_flag_varsayilan_kapali_ve_agir_import_yok`
+
+## 4. Özellik Bayrağı İzolasyonu (`ENABLE_EXPERIMENTAL_MEMO=false`)
+
+- `sqldene/yapilandirma.py` → `is_experimental_memo_enabled()` varsayılan olarak `False` döner.
+- `load_base()`, `train()` ve `recall_model()` fonksiyonları bayrak kapalıyken `torch`, `transformers` veya `peft` import etmeden açık bir `RuntimeError` fırlatır.
+- `11 · İş Kuralları ve Context Builder 2.0` sayfasında üretim yolu deterministik JSON profil iş kuralları/KPI'ları olarak gösterilir; MeMo kapalı deneysel uyarı paneline alınmıştır.
+- `kiyaslama/calistir.py` varsayılan olarak yalnızca `("E0", "E1")` modlarını çalıştırır; `E2` yalnızca `--include-experimental-memo` bayrağıyla opsiyonel/deneysel olarak açılır.
+- MeMo, RAG ve Graph RAG'ın canlı LLM üzerindeki doğruluk katkısı henüz **ölçülmemiştir (`ÖLÇÜLMEDİ / DENEYSEL`)**.

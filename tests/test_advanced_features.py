@@ -52,13 +52,23 @@ def test_sqlite_ro_sandbox_and_self_healing(tmp_path: Path, monkeypatch) -> None
     runtime._populate_sqlite_db(conn, runtime.DEMO_FIXTURE)
     conn.close()
 
-    # Yazma ve ATTACH ifadeleri kesin olarak reddedilmeli
-    assert runtime.execute_sqlite_ro("DROP TABLE customers;", db_path)["status"] == "REJECTED"
-    assert runtime.execute_sqlite_ro("ATTACH DATABASE ':memory:' AS extra;", db_path)["status"] == "REJECTED"
-    assert runtime.execute_sqlite_ro("UPDATE customers SET city = 'X';", db_path)["status"] == "REJECTED"
+    # Yazma ve ATTACH ifadeleri validate_sql tarafından AST düzeyinde reddedilmeli
+    import pytest
 
-    # Geçerli SELECT mode=ro ile çalışmalı
-    ok_res = runtime.execute_sqlite_ro("SELECT COUNT(*) FROM customers;", db_path)
+    for bad_sql in (
+        "DROP TABLE customers;",
+        "ATTACH DATABASE ':memory:' AS extra;",
+        "UPDATE customers SET city = 'X';",
+    ):
+        with pytest.raises(runtime.InvalidSQLError):
+            runtime.validate_sql(bad_sql, dialect="sqlite")
+
+    # Ham string doğrudan execute_sqlite_ro ile çalıştırılamamalı
+    with pytest.raises(runtime.InvalidSQLError):
+        runtime.execute_sqlite_ro("SELECT COUNT(*) FROM customers;", db_path)
+
+    # Geçerli SELECT ValidatedSQL üzerinden mode=ro ile çalışmalı
+    ok_res = runtime.execute_sqlite_ro(runtime.validate_sql("SELECT COUNT(*) FROM customers;", dialect="sqlite"), db_path)
     assert ok_res["status"] == "ANSWERED"
     assert ok_res["rows"] == [[8]]
 
@@ -123,7 +133,6 @@ def test_profiles_and_feedback_loop(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_turkish_csv_multisheet_excel_and_public_schema(monkeypatch) -> None:
-    import io
     from sqldene.veri_yukleme import yukleyici as loader
 
     csv_text = "Müşteri Adı;Şehir;Tutar\nAhmet Yılmaz;İstanbul;1250,50\nAyşe Kaya;Ankara;890,25\n"
@@ -143,40 +152,7 @@ def test_turkish_csv_multisheet_excel_and_public_schema(monkeypatch) -> None:
     assert set(xlsx_tables.keys()) == {"departmanlar", "calisanlar"}
     assert len(xlsx_tables["departmanlar"]) == 2
     assert len(xlsx_tables["calisanlar"]) == 1
-
-    class _FakeCursor:
-        def __init__(self, rows: list[tuple[str, ...]]) -> None:
-            self._rows = rows
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args) -> None:
-            return None
-
-        def execute(self, sql: str) -> None:
-            self.sql = sql
-
-        def fetchall(self):
-            return self._rows
-
-    class _FakeConn:
-        def __init__(self, rows: list[tuple[str, ...]]) -> None:
-            self._rows = rows
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args) -> None:
-            return None
-
-        def cursor(self):
-            return _FakeCursor(self._rows)
-
-    import psycopg
-
-    monkeypatch.setattr(psycopg, "connect", lambda *a, **kw: _FakeConn([("lab",), ("public",), ("satis",)]))
-    assert loader.list_user_schemas("postgresql://fake/db") == ["lab", "public", "satis"]
+    # `list_user_schemas` canlı PG16 davranış testi `tests/test_pg16_integration.py` içinde koşar.
 
 
 def test_dynamic_mapper_pk_fk_and_svg_graph() -> None:

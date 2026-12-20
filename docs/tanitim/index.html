@@ -216,7 +216,7 @@
   <div class="brand">
     <span>🗄️ TRSQL Studio · SqlDeneLLM v3</span>
     <span class="badge ok">100% Yerel · API Anahtarı Yok</span>
-    <span class="badge purple">16 Sayfa · Graph RAG + CB 2.0</span>
+    <span class="badge purple">16 Sayfa · Deneysel Graph RAG + CB 2.0</span>
   </div>
   <div class="controls">
     <button class="btn active" id="btnPresent" onclick="setMode('present')">🎞️ Sunum Modu</button>
@@ -257,7 +257,7 @@
         <tr><td>Üretken Model (LLM)</td><td><code>Qwen3.5-4B</code> (Yerel Ollama, <code>localhost:11434</code>)</td><td><code>temperature=0</code>, doğrudan / thinking yönlendirmeli SQL üretimi ve en fazla 2 adımlı onarım.</td></tr>
         <tr><td>Veritabanı</td><td><code>PostgreSQL 16</code> (Docker <code>sqldene_postgres</code>)</td><td>Salt okunur (<code>read_only=True</code>), 5 sn zaman aşımı, 1.000 satır sınırı, çoklu şema.</td></tr>
         <tr><td>Vektör &amp; Hibrit Arama</td><td>BM25 + <code>multilingual-e5-small</code> + RRF</td><td>Sütun, iş kuralı, KPI ve few-shot örneklerini yerel embedding ile sıralama.</td></tr>
-        <tr><td>Bilgi Grafı (Graph RAG)</td><td><code>sqldene/bilgi_grafi.py</code> (Saf Python PPR)</td><td>Sıfır dış servisle (&lt;5 ms) tablo, sütun, FK, kural, KPI ve örnekler arası graf yayılımı.</td></tr>
+        <tr><td>Bilgi Grafı (Graph RAG)</td><td><code>sqldene/bilgi_grafi.py</code> (Saf Python PPR · Deneysel)</td><td>Sıfır dış servisle tablo, sütun, FK, kural, KPI ve örnekler arası graf yayılımı (doğruluk katkısı henüz ölçülmedi).</td></tr>
         <tr><td>SQL Güvenliği</td><td><code>SQLGlot</code> AST + <code>hassas_veri.py</code> + <code>EXPLAIN</code></td><td>Yazma/DDL engeli, tehlikeli UDF blokajı, hassas sütun koruması, fail-closed maliyet kontrolü.</td></tr>
         <tr><td>Bağlam Yönetimi</td><td>Context Builder 2.0 (<code>CB01–CB12</code>)</td><td>4096 token bütçesinde akıllı budama, çelişki kapısı (<code>CB11</code>) ve prompt-injection temizliği.</td></tr>
       </tbody>
@@ -319,8 +319,8 @@
       </div>
     </div>
     <div class="card" style="margin-top:14px;border-color:#7c3aed;">
-      <h3>🕸️ Ek Katman: Saf Python Bilgi Grafı (<code>bilgi_grafi.py</code>)</h3>
-      <p>Tablolar, sütunlar, FK'lar, iş kuralları, onaylı KPI'lar, eşanlamlılar ve few-shot örneklerini tek çok-tipli grafta birleştirir. Personalized PageRank (PPR) yayılımı (&lt;5 ms) ile düz aramanın kaçırdığı bağlı kuralları ve KPI'ları öne çıkarır.</p>
+      <h3>🕸️ Ek Katman (Deneysel): Saf Python Bilgi Grafı (<code>bilgi_grafi.py</code>)</h3>
+      <p>Tablolar, sütunlar, FK'lar, iş kuralları, onaylı KPI'lar, eşanlamlılar ve few-shot örneklerini tek çok-tipli grafta birleştirir. Personalized PageRank (PPR) yayılımı deneysel olarak eklenmiştir; düz aramaya kıyasla doğruluk katkısı henüz ölçülmemiştir.</p>
     </div>
   </section>
 
@@ -391,7 +391,7 @@
       <div class="card page-card" data-cat="zeka"><h3><span class="page-num">08</span>PostgreSQL Veri Merkezi</h3><p>Canlı şema/tablo tarayıcı, <code>check_schema_integrity</code> ile PK benzersizliği ve FK bütünlüğü doğrulama, veri seti yönetimi.</p></div>
       <div class="card page-card" data-cat="zeka"><h3><span class="page-num">09</span>Knowledge Dataset Factory</h3><p>Her yeni şema için otomatik profil, Türkçe eşanlamlı kavram, onaylı KPI, iş kuralı ve sentetik few-shot üretimi.</p></div>
       <div class="card page-card" data-cat="zeka"><h3><span class="page-num">10</span>RAG Bilgi Merkezi</h3><p>RAG-01 kavram eşleme düzenleyici, E5/BM25/RRF skorları, <strong>Bilgi Grafı (PPR)</strong> alt-graf inceleyici ve canlı bağlam testi.</p></div>
-      <div class="card page-card" data-cat="zeka"><h3><span class="page-num">11</span>MeMo ve Context Builder 2.0</h3><p>Deneysel MeMo LoRA bellek durumu (<code>durum_ozeti</code>) ve CB01–CB12 bağlam bütçesi/çelişki adımlarının görsel denetimi.</p></div>
+      <div class="card page-card" data-cat="zeka"><h3><span class="page-num">11</span>İş Kuralları ve Context Builder 2.0</h3><p>Deterministik iş kuralları, onaylı KPI tanımları, CB01–CB12 bağlam bütçesi/çelişki adımları ve varsayılan kapalı deneysel MeMo bayrak durumu.</p></div>
     </div>
   </section>
 
@@ -400,11 +400,11 @@
     <div class="slide-kicker">Slayt 09 · Arayüz Rehberi (Bölüm 3/3)</div>
     <h2>Sorgu, Analiz ve Geliştirici Katmanı (Sayfa 12–16)</h2>
     <div class="grid-3" id="pagesGrid3">
-      <div class="card page-card" data-cat="sorgu"><h3><span class="page-num">12</span>Türkçe Sorgu Laboratuvarı</h3><p>Ana etkileşim ekranı: netleştirme kartı, 3 turlu takip, <code>E0/E1/E2</code> yan yana karşılaştırma, Graph RAG sekmesi, insan onayı ve çalıştırma.</p></div>
+      <div class="card page-card" data-cat="sorgu"><h3><span class="page-num">12</span>Türkçe Sorgu Laboratuvarı</h3><p>Ana etkileşim ekranı: netleştirme kartı, 3 turlu takip, <code>E0/E1</code> yan yana karşılaştırma (<code>E2</code> deneysel/kapalı), Graph RAG sekmesi, insan onayı ve çalıştırma.</p></div>
       <div class="card page-card" data-cat="sorgu"><h3><span class="page-num">13</span>Sorgu Akışı (L0–L9)</h3><p>Son çalıştırılan sorgunun her katmandaki durum geçişlerini, sürelerini ve doğrulama kanıtlarını adım adım gösterir.</p></div>
       <div class="card page-card" data-cat="sorgu"><h3><span class="page-num">14</span>Analiz ve Raporlar</h3><p><code>Decimal</code> destekli dinamik Plotly grafikleri (Çubuk, Çizgi, Pasta, Dağılım, Tablo), veriye dayalı Türkçe yorum, CSV/SQL ve XML kaçışlı PDF indirme.</p></div>
-      <div class="card page-card" data-cat="gelistirici"><h3><span class="page-num">15</span>Benchmark ve 100 Sorgu Test Lab</h3><p>40 Altın SQL + Python Oracle, 100 senaryo (<code>Q001–Q100</code>), 12 dayanıklılık varyantı ve E0/E1/E2 ablasyon test alanı.</p></div>
-      <div class="card page-card" data-cat="gelistirici"><h3><span class="page-num">16</span>Sistem Durumu</h3><p>PostgreSQL, Ollama modelleri, yerel E5 ve deneysel MeMo adapter sağlık kontrolleri ile oturum telemetrisi.</p></div>
+      <div class="card page-card" data-cat="gelistirici"><h3><span class="page-num">15</span>Benchmark ve 100 Sorgu Test Lab</h3><p>40 Altın SQL + Python Oracle, 100 senaryo (<code>Q001–Q100</code>), 12 dayanıklılık varyantı ve E0/E1 (opsiyonel deneysel E2) test alanı.</p></div>
+      <div class="card page-card" data-cat="gelistirici"><h3><span class="page-num">16</span>Sistem Durumu</h3><p>PostgreSQL, Ollama modelleri, yerel E5 ve deneysel MeMo bayrak durumu kontrolleri ile oturum telemetrisi.</p></div>
     </div>
   </section>
 
@@ -448,7 +448,7 @@
       <div class="card">
         <h3>⚖️ Şeffaf Kabul Kararı: <code>KOSULLU_KABUL</code></h3>
         <ul>
-          <li><strong>Deneysel MeMo:</strong> Makale yeniden üretimi değil, Qwen3.5-4B üzerine kurulu deneysel LoRA bellek katmanıdır; adapter yoksa <code>E2_MODUNDAN_E1_MODUNA_GECILDI</code> bayrağıyla E1'e düşer.</li>
+          <li><strong>Deneysel MeMo (Varsayılan Kapalı):</strong> <code>ENABLE_EXPERIMENTAL_MEMO=false</code> bayrağıyla üretim yolundan ayrılmıştır; diskte adapter yoktur ve doğruluk katkısı henüz ölçülmemiştir.</li>
           <li><strong>Canlı 40×3 LLM Benchmark:</strong> Yerel Ollama tam koşusu donanım kabul adımında (<code>GERCEK_KABUL_CALISTIRMA_REHBERI.md</code>) çalıştırılmak üzere <code>OLCULMEDI</code> olarak işaretlenmiştir.</li>
         </ul>
       </div>

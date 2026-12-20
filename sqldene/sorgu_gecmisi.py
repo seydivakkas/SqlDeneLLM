@@ -147,7 +147,7 @@ def load_records(
             try:
                 rec = json.loads(line)
                 items.append(rec)
-            except Exception:
+            except (json.JSONDecodeError, ValueError, TypeError):
                 continue
 
     items.reverse()
@@ -189,7 +189,7 @@ def delete_record(record_id: str, path: Path | None = None) -> bool:
                 continue
             try:
                 rec = json.loads(line)
-            except Exception:
+            except (json.JSONDecodeError, ValueError, TypeError):
                 continue
             if rec.get("id") == record_id:
                 removed = True

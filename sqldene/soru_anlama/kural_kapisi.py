@@ -132,7 +132,7 @@ def _rag01_eslesmeleri(soru: str, katalog: dict[str, Any], ozet: dict[str, Any])
     try:
         items = knowledge.dynamic_synonyms_for_catalog(katalog, extra_synonyms=katalog.get("synonyms"))
         baglantilar = knowledge.query_links(soru, items=items)
-    except Exception:
+    except (KeyError, ValueError, TypeError, OSError):
         return [], [], False, 0
 
     sayisal = {f"{t}.{s}".lower() for t, s in ozet.get("sayisal_sutunlar", [])}

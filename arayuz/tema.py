@@ -164,6 +164,47 @@ def _fk_edge_label_pill(
     )
 
 
+def _order_tables_topologically(
+    table_names: list[str],
+    fks_list: list[dict[str, Any]],
+    fk_count_by_table: dict[str, int],
+) -> list[str]:
+    """FK zincirini koruyarak komşu ilişkileri yan yana dizer (sıfır gereksiz çapraz ok hedefi)."""
+    valid_set = set(table_names)
+    adj: dict[str, list[str]] = {t: [] for t in table_names}
+    for fk in fks_list:
+        ft = str(fk.get("from_table") or "")
+        tt = str(fk.get("to_table") or "")
+        if ft in valid_set and tt in valid_set and ft != tt:
+            if tt not in adj[ft]:
+                adj[ft].append(tt)
+            if ft not in adj[tt]:
+                adj[tt].append(ft)
+
+    for neighbors in adj.values():
+        neighbors.sort(key=lambda t: (fk_count_by_table.get(t, 0), t))
+
+    roots = sorted(table_names, key=lambda t: (fk_count_by_table.get(t, 0), len(adj[t]), t))
+    ordered: list[str] = []
+    visited: set[str] = set()
+    # DFS zincir sırası: customers -> orders -> order_items -> products gibi doğrusal zincirler bitişik kalır.
+    for root in roots:
+        if root in visited:
+            continue
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            ordered.append(cur)
+            # Öncelik: daha az derece/daha düşük FK sayılı düğüm önce gelsin
+            nxt_list = [n for n in adj[cur] if n not in visited]
+            for n in reversed(nxt_list):
+                stack.append(n)
+    return ordered
+
+
 def fk_graph_svg(
     highlight_tables: list[str] | None = None,
     catalog_data: dict[str, Any] | None = None,
@@ -214,7 +255,7 @@ def fk_graph_svg(
                 fk_cols_by_table.setdefault(ft, set()).add(fc_item)
             fk_count_by_table[ft] = fk_count_by_table.get(ft, 0) + 1
 
-        ordered_names = sorted(tables_dict.keys(), key=lambda t: (fk_count_by_table.get(t, 0), t))
+        ordered_names = _order_tables_topologically(list(tables_dict.keys()), fks_list, fk_count_by_table)
         per_row = min(4, max(2, len(ordered_names))) if len(ordered_names) > 1 else 1
         box_w = 215
         gap_x = 130
@@ -361,10 +402,12 @@ def fk_graph_svg(
         w = box_w
         h = 42 + max(1, len(col_items)) * 19
         is_hi = name in hi
-        stroke = "#1d4ed8" if is_hi else "#94a3b8"
-        stroke_w = "2.2" if is_hi else "1.4"
-        header_bg = "#dbeafe" if is_hi else "#eef4fb"
-        accent_bar = "#1d4ed8" if is_hi else "#64748b"
+        is_dimmed = bool(hi) and not is_hi
+        stroke = "#1d4ed8" if is_hi else ("#cbd5e1" if is_dimmed else "#94a3b8")
+        stroke_w = "2.2" if is_hi else ("1.0" if is_dimmed else "1.4")
+        header_bg = "#dbeafe" if is_hi else ("#f1f5f9" if is_dimmed else "#eef4fb")
+        accent_bar = "#1d4ed8" if is_hi else ("#cbd5e1" if is_dimmed else "#64748b")
+        group_opacity = ' opacity="0.48"' if is_dimmed else ""
 
         rows_svg: list[str] = []
         for i, (label_txt, role, dtype) in enumerate(col_items):
@@ -393,7 +436,7 @@ def fk_graph_svg(
             )
 
         svg_boxes.append(
-            f'<g filter="url(#box-shadow)">'
+            f'<g filter="url(#box-shadow)"{group_opacity}>'
             f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="8" fill="#ffffff" stroke="{stroke}" stroke-width="{stroke_w}"/>'
             f'<rect x="{x}" y="{y}" width="{w}" height="30" rx="8" fill="{header_bg}"/>'
             f'<rect x="{x}" y="{y}" width="{w}" height="4" rx="2" fill="{accent_bar}"/>'

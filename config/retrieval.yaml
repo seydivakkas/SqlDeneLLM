@@ -1,0 +1,27 @@
+# TRSQL Studio Bilgi Erişimi (Retrieval) ve Saf Sıra-Tabanlı RRF Konfigürasyonu
+# Tüm RRF k sabitleri ve kanal ağırlıkları tek merkezde tanımlanır.
+
+backend: auto                # auto | pgvector | memory
+vector_dim: 384              # multilingual-e5-small boyutu
+pgvector_index_type: hnsw    # hnsw | ivfflat
+
+# Standart Reciprocal Rank Fusion: score(d) = sum(w_i / (rrf_k + rank_i))
+rrf_k: 60
+
+# Kanal ağırlıkları (yalnızca rank tabanlı birleştirmede kullanılır)
+lexical_weight: 1.0
+vector_weight: 1.0
+graph_weight: 0.5
+
+# Ablation ile ölçülebilir artış kanıtlanana kadar graf kanalı varsayılan kapalı
+graph_enabled_default: false
+
+# PPR başlangıç düğümü ağırlıkları (rank-normalize edilmiş)
+seed_table_weight: 1.0
+seed_column_weight: 1.0
+seed_synonym_weight: 0.5
+seed_fallback_weight: 0.5
+
+# Sıra tabanlı KPI seçim eşiği (ölçek bağımsız top-N rank)
+kpi_rank_cutoff: 3
+kpi_top_k: 3

@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from sqldene.yapilandirma import is_experimental_memo_enabled
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_BASE_MODEL_DIR = ROOT_DIR / "models" / "qwen3.5-4b-hf"
 DEFAULT_ADAPTER_DIR = ROOT_DIR / "models" / "memo-adapter"
@@ -30,7 +32,12 @@ def prompt(question: str) -> str:
 
 
 def load_base(model_dir: str | Path | None = None, device: str = "cpu") -> tuple[Any, Any]:
-    """Yerel Qwen3.5-4B HuggingFace temel modelini ve tokenizer'ı yükler (deneysel)."""
+    """Yerel Qwen3.5-4B HuggingFace temel modelini ve tokenizer'ı yükler (deneysel, feature flag korumalı)."""
+    if not is_experimental_memo_enabled():
+        raise RuntimeError(
+            "MeMo devre dışı (ENABLE_EXPERIMENTAL_MEMO=false). "
+            "Ağır transformers/torch yüklemesi engellendi."
+        )
     target = Path(model_dir) if model_dir is not None else DEFAULT_BASE_MODEL_DIR
     if not target.exists():
         raise FileNotFoundError(
@@ -63,7 +70,11 @@ def train(
     epochs: int = 3,
     learning_rate: float = 2e-4,
 ) -> dict[str, Any]:
-    """Reflection QA verisi üzerinde PEFT LoRA eğitimi gerçekleştirir."""
+    """Reflection QA verisi üzerinde PEFT LoRA eğitimi gerçekleştirir (ENABLE_EXPERIMENTAL_MEMO=true gerekir)."""
+    if not is_experimental_memo_enabled():
+        raise RuntimeError(
+            "MeMo devre dışı (ENABLE_EXPERIMENTAL_MEMO=false). Eğitim başlatılmadı."
+        )
     t_path = Path(train_path) if train_path is not None else OUTPUTS_DIR / "reflection_train.jsonl"
     if not t_path.exists():
         raise FileNotFoundError(f"Eğitim dosyası bulunamadı: {t_path}. Önce reflection.py çalıştırın.")
@@ -129,6 +140,8 @@ def recall_model(
     device: str = "cpu",
 ) -> tuple[Any, Any]:
     """Eğitilmiş MeMo LoRA adapter ile bellek modelini yükler ve bellekte (cache) tutar."""
+    if not is_experimental_memo_enabled():
+        raise RuntimeError("MeMo devre dışı (ENABLE_EXPERIMENTAL_MEMO=false).")
     b_dir = Path(base_model_dir) if base_model_dir is not None else DEFAULT_BASE_MODEL_DIR
     a_dir = Path(adapter_dir) if adapter_dir is not None else DEFAULT_ADAPTER_DIR
     cache_key = (str(b_dir.resolve()), str(a_dir.resolve()), device)
@@ -159,15 +172,17 @@ def durum_ozeti(
     base_model_dir: str | Path | None = None,
     adapter_dir: str | Path | None = None,
 ) -> dict[str, Any]:
-    """MeMo esinli deneysel bellek katmanının yerel model ve adapter hazır olma durumunu raporlar."""
+    """MeMo esinli deneysel bellek katmanının feature flag, model ve adapter hazır olma durumunu raporlar."""
+    enabled = is_experimental_memo_enabled()
     b_dir = Path(base_model_dir) if base_model_dir is not None else DEFAULT_BASE_MODEL_DIR
     a_dir = _resolve_adapter_dir(adapter_dir, schema_name)
     base_exists = b_dir.exists()
     adapter_exists = a_dir.exists()
-    ready = base_exists and adapter_exists
+    ready = enabled and base_exists and adapter_exists
     return {
         "experimental": True,
-        "architecture": "MeMo esinli LoRA tabanlı kurumsal bellek (deneysel)",
+        "enabled": enabled,
+        "architecture": "MeMo esinli LoRA tabanlı kurumsal bellek (deneysel / varsayılan kapalı)",
         "schema": schema_name or "lab",
         "base_model_dir": str(b_dir),
         "base_model_available": base_exists,
@@ -176,6 +191,11 @@ def durum_ozeti(
         "ready": ready,
         "memo_status": "AKTIF" if ready else "MEMO_ERISILEMIYOR",
         "fallback_status": None if ready else "E2_MODUNDAN_E1_MODUNA_GECILDI",
+        "reason": "" if ready else (
+            "MeMo devre dışı (ENABLE_EXPERIMENTAL_MEMO=false)"
+            if not enabled
+            else "MeMo devre dışı / adapter bulunamadı"
+        ),
     }
 
 
@@ -187,18 +207,25 @@ def recall(
     max_new_tokens: int = 96,
     schema_name: str = "lab",
 ) -> dict[str, Any]:
-    """Kullanıcı sorusuna şemaya özel MeMo esinli LoRA adapter üzerinden yanıt üretir; yoksa E1 yoluna düşer."""
+    """Feature flag açık ve adapter mevcutsa MeMo yanıtı üretir; aksi hâlde ağır import yapmadan E1'e düşer."""
+    enabled = is_experimental_memo_enabled()
     a_dir = _resolve_adapter_dir(adapter_dir, schema_name)
     b_dir = Path(base_model_dir) if base_model_dir is not None else DEFAULT_BASE_MODEL_DIR
-    if not a_dir.exists() or not b_dir.exists():
+    if not enabled or not a_dir.exists() or not b_dir.exists():
+        reason = (
+            "MeMo devre dışı (ENABLE_EXPERIMENTAL_MEMO=false) / adapter bulunamadı; E1 (RAG + deterministik kurallar) kullanılıyor."
+            if not enabled
+            else "MeMo devre dışı / adapter bulunamadı; E2 modundan E1 (RAG + deterministik kurallar) yoluna geçildi."
+        )
         return {
             "available": False,
             "experimental": True,
+            "enabled": enabled,
             "memo_status": "MEMO_ERISILEMIYOR",
             "fallback_mode": "E1",
             "fallback_status": "E2_MODUNDAN_E1_MODUNA_GECILDI",
             "answer": "",
-            "reason": "MeMo temel modeli veya şemaya özel adapter bulunamadı; E2 modundan E1 (RAG + Aktif LLM) yoluna geçildi.",
+            "reason": reason,
         }
 
     import torch

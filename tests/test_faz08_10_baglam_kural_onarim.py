@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqldene import calisma_zamani as runtime
 from sqldene import kural_denetcisi as rule_linter
 from sqldene import rag_motoru as rag
-from sqldene.baglam_olusturucu import bicimlendirici, olusturucu
+from sqldene.baglam_olusturucu import olusturucu
 
 
 def test_cb07_kritik_celiski_ve_cb11_model_cagrisini_engeller(monkeypatch) -> None:

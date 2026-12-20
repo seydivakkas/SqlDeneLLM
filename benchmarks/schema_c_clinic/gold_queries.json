@@ -1,0 +1,92 @@
+[
+  {
+    "id": "CL01",
+    "schema": "clinic_eval",
+    "category": "clinic_aggregation",
+    "question": "Tamamlanan muayenelerde poliklinik adına göre toplam muayene ücretini azalan sırada göster.",
+    "gold_sql": "SELECT cl.clinic_name, SUM(v.visit_fee) AS toplam_ucret FROM clinic_eval.visits v JOIN clinic_eval.clinics cl ON cl.clinic_id = v.clinic_id WHERE v.visit_status = 'completed' GROUP BY cl.clinic_name ORDER BY toplam_ucret DESC;",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "CL02",
+    "schema": "clinic_eval",
+    "category": "clinic_count",
+    "question": "Şehirlere göre kayıtlı hasta sayısını listele.",
+    "gold_sql": "SELECT city, COUNT(patient_id) AS hasta_sayisi FROM clinic_eval.patients GROUP BY city ORDER BY hasta_sayisi DESC;",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "CL03",
+    "schema": "clinic_eval",
+    "category": "clinic_filter",
+    "question": "İptal edilen muayenelerin sayısını ve toplam ücretini getir.",
+    "gold_sql": "SELECT COUNT(visit_id) AS iptal_sayisi, SUM(visit_fee) AS iptal_ucret FROM clinic_eval.visits WHERE visit_status = 'cancelled';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "CL04",
+    "schema": "clinic_eval",
+    "category": "clinic_join",
+    "question": "Kardiyoloji polikliniğinde muayene olan hastaların adını ve muayene tarihini listele.",
+    "gold_sql": "SELECT p.patient_name, v.visit_date FROM clinic_eval.visits v JOIN clinic_eval.patients p ON p.patient_id = v.patient_id JOIN clinic_eval.clinics cl ON cl.clinic_id = v.clinic_id WHERE cl.clinic_name = 'Kardiyoloji' ORDER BY v.visit_date ASC;",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "CL05",
+    "schema": "clinic_eval",
+    "category": "clinic_filter",
+    "question": "1980 yılından önce doğan hastaların adını ve doğum yılını sırala.",
+    "gold_sql": "SELECT patient_name, birth_year FROM clinic_eval.patients WHERE birth_year < 1980 ORDER BY birth_year ASC;",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "CL06",
+    "schema": "clinic_eval",
+    "category": "clinic_aggregation",
+    "question": "Kat numarasına göre poliklinik sayısını ve tamamlanan muayene ortalamasını göster.",
+    "gold_sql": "SELECT cl.floor_no, COUNT(DISTINCT cl.clinic_id) AS klinik_sayisi, ROUND(AVG(v.visit_fee), 2) AS ort_ucret FROM clinic_eval.clinics cl JOIN clinic_eval.visits v ON v.clinic_id = cl.clinic_id WHERE v.visit_status = 'completed' GROUP BY cl.floor_no ORDER BY cl.floor_no ASC;",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "CL07",
+    "schema": "clinic_eval",
+    "category": "clinic_having",
+    "question": "Birden fazla tamamlanan muayenesi olan hastaların adını ve ziyaret sayısını getir.",
+    "gold_sql": "SELECT p.patient_name, COUNT(v.visit_id) AS ziyaret_sayisi FROM clinic_eval.patients p JOIN clinic_eval.visits v ON v.patient_id = p.patient_id WHERE v.visit_status = 'completed' GROUP BY p.patient_name HAVING COUNT(v.visit_id) > 1;",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "CL08",
+    "schema": "clinic_eval",
+    "category": "clinic_date",
+    "question": "2026-04 döneminde tamamlanan muayenelerin toplam ücretini hesapla.",
+    "gold_sql": "SELECT SUM(visit_fee) AS nisan_ucret FROM clinic_eval.visits WHERE visit_status = 'completed' AND visit_date >= DATE '2026-04-01' AND visit_date < DATE '2026-05-01';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "CL_AMB01",
+    "schema": "clinic_eval",
+    "category": "ambiguity",
+    "question": "En iyi poliklinik hangisi?",
+    "gold_sql": "",
+    "ordered": false,
+    "expect_clarification": true
+  },
+  {
+    "id": "CL_AMB02",
+    "schema": "clinic_eval",
+    "category": "ambiguity",
+    "question": "Hastane performansı nasıl?",
+    "gold_sql": "",
+    "ordered": false,
+    "expect_clarification": true
+  }
+]

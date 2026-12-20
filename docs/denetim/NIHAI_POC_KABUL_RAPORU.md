@@ -24,6 +24,20 @@
 - **Altın SQL Veri Sızıntısı Analizi (`40` senaryo vs `60` few-shot):** **23 / 40** temiz şablon, **17 / 40** AST/soru çakışması (**8 / 40** tam/normalize soru eşleşmesi).
 - **Canlı LLM (`E0`/`E1`/`E2`) Başarı Oranı:** **OLCULMEDI** (tahmin edilmemiştir).
 
-## 3. Koşullu Kabul Gerekçesi ve Sonraki Adım
+## 3. Otomatik Canlı Ölçüm Tablosu (`scripts/run_eval.py`)
+
+<!-- EVAL_RESULTS:START -->
+**Son Değerlendirme Zamanı (UTC):** `2026-12-20T07:07:19Z`  
+**Durum:** `OLCULMEDI` — PostgreSQL erişimi yok (DSN tanımlı değil: SQLDENE_ADMIN_DSN ortam değişkeni tanımlı değil. Lütfen .env.example dosyasındaki şablona göre ayarlayın veya açıkça dsn parametresi verin.)  
+**Model:** `qwen3.5:4b` | **Tekrar:** `1` | **Şemalar (3):** `clinic_eval, hr_eval, lab` | **Toplam Vaka:** `45` | **Sızıntı Kapısı:** `GECTI (0 ihlal)`
+
+| Mod | Durum | EX | EM | Latency p50 | Latency p95 | Repair Recovery | False-Clarify | Missed-Clarify |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `E0` | `OLCULMEDI` | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI |
+| `E1` | `OLCULMEDI` | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI |
+| `E1+graph` | `OLCULMEDI` | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI | OLCULMEDI |
+<!-- EVAL_RESULTS:END -->
+
+## 4. Koşullu Kabul Gerekçesi ve Sonraki Adım
 
 Mimari, güvenlik, veri yükleme, bağlam oluşturma, RAG ve arayüz oturum izolasyonu katmanlarının tamamı otomatik regresyon testleriyle doğrulanmıştır (**94/94**). Tam `KABUL` için `docs/denetim/GERCEK_KABUL_CALISTIRMA_REHBERI.md` adımları izlenerek canlı Ollama (`qwen3.5:4b`) ile 40 soruluk benchmark ve manuel 12. sayfa kabul turu çalıştırılmalıdır.

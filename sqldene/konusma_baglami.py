@@ -35,7 +35,7 @@ def _has_own_entity(question: str, catalog_data: dict[str, Any] | None) -> bool:
     try:
         items = knowledge.dynamic_synonyms_for_catalog(catalog_data, extra_synonyms=catalog_data.get("synonyms"))
         links = knowledge.query_links(question, items=items)
-    except Exception:
+    except (KeyError, ValueError, TypeError, OSError):
         return False
     tables = {str(t).lower() for t in catalog_data["tables"]}
     date_cols: dict[str, set[str]] = {}
@@ -152,7 +152,7 @@ def resolve_followup(
                         "resolved_question": rewritten,
                         "rewritten_by_llm": True,
                     }
-        except Exception:
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
             pass
 
     return {

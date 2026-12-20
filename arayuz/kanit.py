@@ -50,6 +50,6 @@ def load_local(base_dir: str | Path | None = None) -> dict[str, Any] | None:
         if path.exists():
             try:
                 return parse_report(path.read_text(encoding="utf-8"))
-            except Exception:
+            except (OSError, ValueError, KeyError, TypeError):
                 return None
     return None

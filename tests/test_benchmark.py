@@ -18,10 +18,8 @@ def test_all_40_gold_sql_match_python_oracle() -> None:
     assert len(all_cases) == 40
 
     for item in all_cases:
-        val = runtime.validate(item["gold_sql"])
-        assert val["valid"] is True, f"{item['id']} geçersiz: {val['error']}"
-
-        exec_res = runtime.execute_demo_sqlite(item["gold_sql"], fixture=ds)
+        val = runtime.validate_sql(item["gold_sql"])
+        exec_res = runtime.execute_demo_sqlite(val, fixture=ds)
         oracle_rows = cases.expected(item["id"], ds)
         assert run.equal(exec_res["rows"], oracle_rows, ordered=item["ordered"]), (
             f"{item['id']} Oracle uyuşmazlığı: sql={exec_res['rows']} vs oracle={oracle_rows}"

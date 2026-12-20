@@ -1,4 +1,4 @@
-name: CI Unit Tests
+name: CI Unit & PostgreSQL 16 Integration Tests
 
 on:
   push:
@@ -8,16 +8,63 @@ on:
   workflow_dispatch:
 
 jobs:
-  test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  quality-and-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt ruff mypy
+      - run: python -m ruff check core engine ui sqldene arayuz scripts tests
+      - run: python -m mypy core engine
+      - run: python scripts/check_benchmark_leakage.py
+      - run: python -m compileall -q core engine ui sqldene kiyaslama arayuz scripts tests ui_tests uygulama.py
+      - run: python -m pytest tests -m "not integration" -v
+
+  pg16-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: sqldene_test
+          POSTGRES_USER: sqldene_admin
+          POSTGRES_PASSWORD: ci_admin_password
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd="pg_isready -U sqldene_admin -d sqldene_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    env:
+      SQLDENE_ADMIN_DSN: postgresql://sqldene_admin:ci_admin_password@127.0.0.1:55433/sqldene_test
+      SQLDENE_READER_DSN: postgresql://sqldene_reader:ci_reader_password@127.0.0.1:55433/sqldene_test
+      REQUIRE_PG_INTEGRATION: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt
-      - run: python -m compileall sqldene kiyaslama arayuz tests ui_tests uygulama.py
-      - run: python -m pytest tests -q
+      - name: Initialize PostgreSQL 16 schema, reader role & pgvector migration
+        run: |
+          python - <<'PY'
+          import os, psycopg
+          from pathlib import Path
+
+          admin_dsn = os.environ["SQLDENE_ADMIN_DSN"]
+          with psycopg.connect(admin_dsn, autocommit=True) as conn:
+              with conn.cursor() as cur:
+                  cur.execute(
+                      "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sqldene_reader') "
+                      "THEN CREATE ROLE sqldene_reader LOGIN PASSWORD 'ci_reader_password'; "
+                      "ELSE ALTER ROLE sqldene_reader WITH LOGIN PASSWORD 'ci_reader_password'; END IF; END $$;"
+                  )
+                  cur.execute(Path("veritabani/baslangic.sql").read_text(encoding="utf-8"))
+                  cur.execute(Path("veritabani/migrations/001_pgvector_retrieval.sql").read_text(encoding="utf-8"))
+                  cur.execute("GRANT USAGE ON SCHEMA rag_index TO sqldene_reader;")
+                  cur.execute("GRANT SELECT ON ALL TABLES IN SCHEMA rag_index TO sqldene_reader;")
+          PY
+      - run: python -m pytest tests -m integration -v

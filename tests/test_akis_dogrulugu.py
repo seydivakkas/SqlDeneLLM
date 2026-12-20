@@ -65,46 +65,7 @@ def test_validator_accepts_set_operations_and_all_gold_sql(lab_cat: dict[str, An
 
 
 # ---------------------------------------------------------------- 2. Çalıştırma
-class _FakeCursor:
-    def __init__(self, fail_on: str | None = None) -> None:
-        self.fail_on = fail_on
-        self.description = None
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args) -> None:
-        return None
-
-    def execute(self, sql: str, params: Any = None) -> None:
-        if self.fail_on and self.fail_on in sql:
-            raise RuntimeError('column "x" does not exist')
-
-    def fetchmany(self, n: int):
-        return []
-
-
-class _FakeConn:
-    def __init__(self, fail_on: str | None = None) -> None:
-        self.fail_on = fail_on
-        self.read_only = False
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args) -> None:
-        return None
-
-    def cursor(self):
-        return _FakeCursor(self.fail_on)
-
-
-def test_execute_does_not_mask_sql_errors_with_demo_data(monkeypatch, lab_cat: dict[str, Any]) -> None:
-    import psycopg
-
-    monkeypatch.setattr(psycopg, "connect", lambda *a, **kw: _FakeConn(fail_on="FROM lab.orders"))
-    with pytest.raises(runtime.QueryExecutionError):
-        runtime.execute("SELECT COUNT(*) FROM lab.orders", allow_demo=True, catalog_data=lab_cat)
+# Canlı PostgreSQL hata maskeleme ve SAVEPOINT testleri `tests/test_pg16_integration.py` içindedir.
 
 
 def test_execute_falls_back_to_demo_only_when_connection_fails(monkeypatch, lab_cat: dict[str, Any]) -> None:
@@ -113,72 +74,25 @@ def test_execute_falls_back_to_demo_only_when_connection_fails(monkeypatch, lab_
     def _boom(*a, **kw):
         raise psycopg.OperationalError("connection refused")
 
+    monkeypatch.setenv("SQLDENE_READER_DSN", "postgresql://test:test@127.0.0.1:55432/sqldene")
     monkeypatch.setattr(psycopg, "connect", _boom)
-    res = runtime.execute("SELECT COUNT(*) AS n FROM lab.orders", allow_demo=True, catalog_data=lab_cat)
+    v_sql1 = runtime.validate_sql("SELECT COUNT(*) AS n FROM lab.orders", catalog_data=lab_cat)
+    res = runtime.execute(v_sql1, allow_demo=True, catalog_data=lab_cat)
     assert res["source"] == "DEMO_FIXTURE_RO"
     assert res["rows"] == [[512]]
     assert "fallback_reason" in res
+    v_sql2 = runtime.validate_sql("SELECT COUNT(*) FROM lab.orders", catalog_data=lab_cat)
     with pytest.raises(runtime.DatabaseUnavailableError):
-        runtime.execute("SELECT COUNT(*) FROM lab.orders", allow_demo=False, catalog_data=lab_cat)
+        runtime.execute(v_sql2, allow_demo=False, catalog_data=lab_cat)
 
 
 def test_sqlite_demo_has_statement_timeout(monkeypatch) -> None:
-    monkeypatch.setattr(runtime, "SQLITE_TIMEOUT_SECONDS", 0.05)
-    heavy = "SELECT COUNT(*) FROM lab.order_items a, lab.order_items b, lab.order_items c"
+    from engine import executor
+
+    monkeypatch.setattr(executor, "SQLITE_TIMEOUT_SECONDS", 0.05)
+    heavy = runtime.validate_sql("SELECT COUNT(*) FROM lab.order_items a, lab.order_items b, lab.order_items c")
     with pytest.raises(sqlite3.OperationalError):
         runtime.execute_demo_sqlite(heavy)
-
-
-def test_cell_value_search_survives_a_failing_query(monkeypatch, lab_cat: dict[str, Any]) -> None:
-    import psycopg
-
-    state = {"calls": 0, "savepoints": 0}
-
-    class _Tx:
-        def __enter__(self):
-            state["savepoints"] += 1
-            return self
-
-        def __exit__(self, *args) -> bool:
-            return False
-
-    class _Cur:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args) -> None:
-            return None
-
-        def execute(self, sql: Any, params: Any = None) -> None:
-            if params is None:
-                return
-            state["calls"] += 1
-            if state["calls"] == 1:
-                raise RuntimeError("canceling statement due to statement timeout")
-            self._rows = [("İstanbul",)] if "istanbul" in params[0] else []
-
-        def fetchall(self):
-            return getattr(self, "_rows", [])
-
-    class _Conn:
-        read_only = False
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args) -> None:
-            return None
-
-        def cursor(self):
-            return _Cur()
-
-        def transaction(self):
-            return _Tx()
-
-    monkeypatch.setattr(psycopg, "connect", lambda *a, **kw: _Conn())
-    hits = runtime.search_cell_values("İstanbul cirosu", lab_cat, dsn="postgresql://fake/db")
-    assert state["savepoints"] >= 2
-    assert any(h["value"] == "İstanbul" for h in hits)
 
 
 # ---------------------------------------------------------------- 3. Soru kapısı
@@ -236,8 +150,10 @@ def test_generate_checked_reuses_gate_result(monkeypatch, lab_cat: dict[str, Any
     def _no_second_gate(*a, **kw):
         raise AssertionError("kapı ikinci kez çalıştırılmamalı")
 
-    monkeypatch.setattr(runtime, "inspect_question", _no_second_gate)
-    monkeypatch.setattr(runtime, "ask_model", lambda *a, **kw: "SELECT COUNT(*) AS n FROM lab.products")
+    from engine import repair
+
+    monkeypatch.setattr(repair, "inspect_question", _no_second_gate)
+    monkeypatch.setattr(repair, "ask_model", lambda *a, **kw: "SELECT COUNT(*) AS n FROM lab.products")
     res = runtime.generate_checked(
         "Ürünleri say",
         catalog_data=lab_cat,
@@ -285,7 +201,9 @@ def test_repair_sql_feeds_actual_error_and_edited_sql(monkeypatch, lab_cat: dict
         prompts.append(prompt)
         return next(answers)
 
-    monkeypatch.setattr(runtime, "ask_model", _fake_model)
+    from engine import repair
+
+    monkeypatch.setattr(repair, "ask_model", _fake_model)
     res = runtime.repair_sql(
         "Sipariş sayısı kaç?",
         bad_sql="SELECT siparis_sayisi FROM lab.orders",

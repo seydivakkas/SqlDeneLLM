@@ -1,0 +1,92 @@
+[
+  {
+    "id": "HR01",
+    "schema": "hr_eval",
+    "category": "hr_aggregation",
+    "question": "Aktif çalışanların departman bazında ortalama aylık maaşını azalan sırada listele.",
+    "gold_sql": "SELECT d.dept_name, ROUND(AVG(e.monthly_salary), 2) AS ort_maas FROM hr_eval.employees e JOIN hr_eval.departments d ON d.dept_id = e.dept_id WHERE e.is_active = TRUE GROUP BY d.dept_name ORDER BY ort_maas DESC;",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "HR02",
+    "schema": "hr_eval",
+    "category": "hr_filter",
+    "question": "İstanbul lokasyonundaki departmanların yıllık bütçe toplamı kaç TL?",
+    "gold_sql": "SELECT SUM(annual_budget) AS toplam_butce FROM hr_eval.departments WHERE location = 'İstanbul';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "HR03",
+    "schema": "hr_eval",
+    "category": "hr_join",
+    "question": "Onaylanan izin taleplerinde izin türüne göre toplam izin gün sayısını getir.",
+    "gold_sql": "SELECT l.leave_type, SUM(l.days_count) AS toplam_gun FROM hr_eval.leave_requests l WHERE l.approved = TRUE GROUP BY l.leave_type ORDER BY toplam_gun DESC;",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "HR04",
+    "schema": "hr_eval",
+    "category": "hr_count",
+    "question": "Aktif olmayan çalışanların sayısını ve ortalama maaşını göster.",
+    "gold_sql": "SELECT COUNT(emp_id) AS pasif_calisan, ROUND(AVG(monthly_salary), 2) AS ort_maas FROM hr_eval.employees WHERE is_active = FALSE;",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "HR05",
+    "schema": "hr_eval",
+    "category": "hr_having",
+    "question": "Birden fazla aktif çalışanı bulunan departmanların adını ve kişi sayısını göster.",
+    "gold_sql": "SELECT d.dept_name, COUNT(e.emp_id) AS kisi_sayisi FROM hr_eval.departments d JOIN hr_eval.employees e ON e.dept_id = d.dept_id WHERE e.is_active = TRUE GROUP BY d.dept_name HAVING COUNT(e.emp_id) > 1;",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "HR06",
+    "schema": "hr_eval",
+    "category": "hr_ranking",
+    "question": "En yüksek aylık maaş alan ilk 2 aktif çalışanın adını ve departmanını listele.",
+    "gold_sql": "SELECT e.full_name, d.dept_name, e.monthly_salary FROM hr_eval.employees e JOIN hr_eval.departments d ON d.dept_id = e.dept_id WHERE e.is_active = TRUE ORDER BY e.monthly_salary DESC LIMIT 2;",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "HR07",
+    "schema": "hr_eval",
+    "category": "hr_date",
+    "question": "2024 yılı ve sonrasında işe başlayan çalışanların tam adını ve işe giriş tarihini getir.",
+    "gold_sql": "SELECT full_name, hire_date FROM hr_eval.employees WHERE hire_date >= DATE '2024-01-01' ORDER BY hire_date ASC;",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "HR08",
+    "schema": "hr_eval",
+    "category": "hr_left_join",
+    "question": "Onaylı izin kullanmış çalışanların adını ve toplam onaylı izin günlerini göster.",
+    "gold_sql": "SELECT e.full_name, SUM(l.days_count) AS onayli_gun FROM hr_eval.employees e JOIN hr_eval.leave_requests l ON l.emp_id = e.emp_id WHERE l.approved = TRUE GROUP BY e.full_name ORDER BY onayli_gun DESC;",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "HR_AMB01",
+    "schema": "hr_eval",
+    "category": "ambiguity",
+    "question": "En iyi departman hangisi?",
+    "gold_sql": "",
+    "ordered": false,
+    "expect_clarification": true
+  },
+  {
+    "id": "HR_AMB02",
+    "schema": "hr_eval",
+    "category": "ambiguity",
+    "question": "Çalışan performansı nasıl?",
+    "gold_sql": "",
+    "ordered": false,
+    "expect_clarification": true
+  }
+]

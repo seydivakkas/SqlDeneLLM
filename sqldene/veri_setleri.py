@@ -9,6 +9,7 @@ from typing import Any
 
 from sqldene import bilgi_tabani as knowledge
 from sqldene.veri_yukleme import yukleyici as loader
+from sqldene.yapilandirma import ConfigurationError, get_admin_dsn
 
 REGISTRY_PATH = knowledge.DATA_DIR / "datasets.json"
 
@@ -37,7 +38,7 @@ def load_registry() -> dict[str, Any]:
                 data.setdefault("datasets", {})
                 data.setdefault("cross_relations", [])
                 return data
-        except Exception:
+        except (OSError, ValueError, KeyError, TypeError):
             pass
     return _default_registry()
 
@@ -129,16 +130,17 @@ def delete_dataset(
     pg_dropped = False
     pg_error = None
     if drop_pg_schema:
+        target_dsn = get_admin_dsn(dsn)
         try:
             import psycopg
             from psycopg import sql as psql
 
-            with psycopg.connect(dsn or loader.DEFAULT_ADMIN_DSN, connect_timeout=3) as conn:
+            with psycopg.connect(target_dsn, connect_timeout=3) as conn:
                 with conn.cursor() as cur:
                     cur.execute(psql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(psql.Identifier(safe)))
                 conn.commit()
             pg_dropped = True
-        except Exception as exc:
+        except (psycopg.Error, OSError, ConfigurationError, ValueError) as exc:
             pg_error = str(exc)
 
     return {

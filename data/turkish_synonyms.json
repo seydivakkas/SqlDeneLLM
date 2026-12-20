@@ -930,19 +930,14 @@
     "type": "column"
   },
   {
-    "phrase": "en iyi müşteri",
-    "target": "customers.customer_name",
-    "type": "metric"
-  },
-  {
     "phrase": "en kârlı ürün",
     "target": "products.product_name",
-    "type": "metric"
+    "type": "column"
   },
   {
     "phrase": "en kârlı şehir",
     "target": "customers.city",
-    "type": "metric"
+    "type": "column"
   },
   {
     "phrase": "ortalama adet",

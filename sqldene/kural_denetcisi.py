@@ -34,7 +34,7 @@ def lint_sql(
 
     try:
         stmt = sqlglot.parse_one(sql, read="postgres")
-    except Exception:
+    except (sqlglot.errors.SqlglotError, ValueError):
         stmt = None
 
     if schema_name == "lab":

@@ -1,11 +1,11 @@
 services:
   postgres:
-    image: postgres:16
+    image: pgvector/pgvector:pg16
     container_name: sqldene_postgres
     environment:
       POSTGRES_DB: sqldene
       POSTGRES_USER: sqldene_admin
-      POSTGRES_PASSWORD: sqldene_dev_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD ortam degiskenini ayarlayin}
     ports:
       - "55432:5432"
     volumes:

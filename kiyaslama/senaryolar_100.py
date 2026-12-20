@@ -23,7 +23,8 @@ def _row(
 ) -> dict[str, Any]:
     expected_rows: list[list[Any]] = []
     if reference_sql and expected_status in {"ANSWERED", "NO_DATA"}:
-        res = runtime.execute_demo_sqlite(reference_sql)
+        v_ref = runtime.validate_sql(reference_sql, dialect="sqlite")
+        res = runtime.execute_demo_sqlite(v_ref)
         expected_rows = res["rows"]
     return {
         "id": qid,

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 import io
+import logging
+import numbers
 import re
 from pathlib import Path
 from typing import Any
@@ -11,21 +13,24 @@ from xml.sax.saxutils import escape as _xml_escape
 
 import pandas as pd
 
+logger = logging.getLogger(__name__)
+
 
 def format_tr_number(val: Any) -> str:
     """Sayıları Türkçe biçime (binlik nokta, ondalık virgül) çevirir."""
-    if val is None or (isinstance(val, float) and pd.isna(val)):
+    if val is None or (isinstance(val, (float, numbers.Real)) and pd.isna(val)):
         return "—"
     if isinstance(val, bool):
         return "Evet" if val else "Hayır"
-    if isinstance(val, int):
-        return f"{val:,}".replace(",", ".")
+    if isinstance(val, numbers.Integral):
+        return f"{int(val):,}".replace(",", ".")
     if isinstance(val, Decimal):
         val = float(val)
-    if isinstance(val, float):
-        if val.is_integer():
-            return f"{int(val):,}".replace(",", ".")
-        formatted = f"{val:,.2f}"
+    if isinstance(val, numbers.Real):
+        fval = float(val)
+        if fval.is_integer():
+            return f"{int(fval):,}".replace(",", ".")
+        formatted = f"{fval:,.2f}"
         return formatted.replace(",", "X").replace(".", ",").replace("X", ".")
     return str(val)
 
@@ -69,8 +74,10 @@ def recommend_chart(df: pd.DataFrame) -> str:
         sample_str = " ".join(str(x) for x in df[cat_cols[0]].head(5).tolist())
         if any(k in first_cat for k in ("date", "tarih", "month", "ay", "yil", "year", "donem", "gun")) or re.search(r"\d{4}-\d{2}", sample_str):
             return "line"
-        if 2 <= len(df) <= 6 and len(num_cols) == 1 and (df[num_cols[0]].dropna() >= 0).all():
-            return "bar"
+        if 2 <= len(df) <= 6 and len(num_cols) == 1:
+            num_series = _coerce_numeric_series(df[num_cols[0]])
+            if num_series is not None and (num_series.dropna() >= 0).all():
+                return "bar"
         return "bar"
 
     if len(num_cols) >= 2 and len(df) >= 3:
@@ -166,7 +173,8 @@ def analyze_results(
     num_cols, cat_cols = _numeric_and_category_cols(df)
     metric_cols = [c for c in num_cols if not _is_id_like_column(c)] or num_cols
     for nc in metric_cols[:2]:
-        series = pd.to_numeric(df[nc], errors="coerce").dropna()
+        coerced = _coerce_numeric_series(df[nc])
+        series = (coerced if coerced is not None else pd.to_numeric(df[nc], errors="coerce")).dropna()
         if series.empty:
             warnings.append(f"`{nc}` sütunundaki tüm değerler boş (NULL).")
             continue
@@ -195,12 +203,25 @@ def analyze_results(
         valid_df[n_col] = pd.to_numeric(valid_df[n_col].map(lambda v: float(v) if isinstance(v, Decimal) else v), errors="coerce")
         valid_df = valid_df.dropna()
         if not valid_df.empty:
-            top_idx = valid_df[n_col].idxmax()
-            bot_idx = valid_df[n_col].idxmin()
+            ordered_df = valid_df.sort_values(n_col, ascending=False)
+            top_row = ordered_df.iloc[0]
+            bot_row = ordered_df.iloc[-1]
+            top_val = float(top_row[n_col])
+            bot_val = float(bot_row[n_col])
+            total_val = float(valid_df[n_col].sum())
+            share_txt = ""
+            if total_val > 0 and (valid_df[n_col] >= 0).all():
+                share_pct = (top_val / total_val) * 100.0
+                share_txt = f" (toplamın **%{format_tr_number(share_pct)}**'i)"
+            gap_txt = ""
+            if len(ordered_df) >= 2:
+                second_row = ordered_df.iloc[1]
+                diff_val = top_val - float(second_row[n_col])
+                gap_txt = f" İkinci sıradaki **{second_row[c_col]}** ile fark: **{format_tr_number(diff_val)}**."
             summary_lines.append(
-                f"En yüksek **{n_col}** değerine sahip kayıt: **{valid_df.loc[top_idx, c_col]}** "
-                f"({format_tr_number(valid_df.loc[top_idx, n_col])}); "
-                f"en düşük: **{valid_df.loc[bot_idx, c_col]}** ({format_tr_number(valid_df.loc[bot_idx, n_col])})."
+                f"En yüksek **{n_col}** değerine sahip kayıt: **{top_row[c_col]}** "
+                f"({format_tr_number(top_val)}){share_txt}; "
+                f"en düşük: **{bot_row[c_col]}** ({format_tr_number(bot_val)}).{gap_txt}"
             )
 
     return {
@@ -231,7 +252,8 @@ def _register_tr_font() -> str:
                 if font_name not in pdfmetrics.getRegisteredFontNames():
                     pdfmetrics.registerFont(TTFont(font_name, str(fpath)))
                 return font_name
-            except Exception:
+            except (OSError, ValueError, RuntimeError) as exc:
+                logger.warning("PDF font yüklenemedi (%s): %s", fpath, exc)
                 continue
     return "Helvetica"
 

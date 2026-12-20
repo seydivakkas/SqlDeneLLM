@@ -6,6 +6,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from sqldene import iliski_grafi as fk_graph, bilgi_tabani as knowledge
+from sqldene.baglam_olusturucu.modeller import BusinessRuleSpec, KpiSpec, TableSpec
 
 if TYPE_CHECKING:
     from sqldene.baglam_olusturucu.olusturucu import ContextBundle, ContextConfig
@@ -42,21 +43,22 @@ def build_schema(bundle: "ContextBundle", cfg: "ContextConfig") -> "ContextBundl
     bundle.pruned_table_count = max(0, len(all_tables) - len(target_tables))
     schema_out: dict[str, Any] = {}
     for tname in target_tables:
-        tinfo = all_tables.get(tname)
-        if not tinfo:
+        tinfo_raw = all_tables.get(tname)
+        if not tinfo_raw:
             continue
+        table_spec = TableSpec.model_validate(tinfo_raw)
         cols_out: dict[str, dict[str, Any]] = {}
-        for cname, cinfo in tinfo.get("columns", {}).items():
-            raw_samples = list(cinfo.get("samples", []))[: cfg.max_sample_values]
-            desc = _clip(cinfo.get("description", ""), cfg.column_desc_limit)
+        for cname, col_spec in table_spec.columns.items():
+            raw_samples = list(col_spec.samples)[: cfg.max_sample_values]
+            desc = _clip(col_spec.description, cfg.column_desc_limit)
             cols_out[cname] = {
-                "type": cinfo.get("type", "TEXT"),
+                "type": col_spec.type,
                 "description": desc,
                 "samples": raw_samples,
             }
         schema_out[tname] = {
-            "schema": tinfo.get("schema", bundle.schema_name),
-            "description": _clip(tinfo.get("description", ""), cfg.table_desc_limit),
+            "schema": table_spec.schema_name or bundle.schema_name,
+            "description": _clip(table_spec.description, cfg.table_desc_limit),
             "columns": cols_out,
         }
 
@@ -122,7 +124,8 @@ def prepare_rules(bundle: "ContextBundle", cfg: "ContextConfig") -> "ContextBund
         rules.append(f"[MeMo] {bundle.memo_answer.strip()}")
 
     for r in bundle.business_rules[: cfg.max_rules]:
-        text = str(r.get("rule", "")).strip()
+        rule_spec = BusinessRuleSpec.model_validate(r)
+        text = rule_spec.rule.strip()
         if text:
             rules.append(text)
 
@@ -141,7 +144,10 @@ def assemble(bundle: "ContextBundle") -> "ContextBundle":
     bundle.system_prompt = (
         "Sen bir PostgreSQL 16 Türkçe Text-to-SQL uzmanısın. "
         "Yalnızca verilen şemadaki tablo ve sütunları kullanarak tek bir geçerli SELECT sorgusu üret. "
-        "Yazma, silme, ATTACH veya DDL komutları üretme."
+        "Yazma, silme, ATTACH veya DDL komutları üretme. "
+        "Tüm sütun takma adlarını (AS ...) yalnızca küçük harf ASCII snake_case olarak yaz; "
+        "Türkçe karakter (ç, ğ, ı, İ, ö, ş, ü) veya çift tırnaklı takma ad kullanma "
+        "(ör. AS toplam_satis_adedi, AS toplam_ciro)."
         + cross_note
     )
 
@@ -165,9 +171,11 @@ def assemble(bundle: "ContextBundle") -> "ContextBundle":
     if bundle.semantic_kpis:
         lines.append("\nOnaylanmış Semantik KPI Tanımları (MeMo ile çelişirse bunlara öncelik ver):")
         for kpi in bundle.semantic_kpis[:3]:
-            flt = f" | Zorunlu Filtre: {kpi['mandatory_filters']}" if kpi.get("mandatory_filters") else ""
-            unit = f" ({kpi['unit']})" if kpi.get("unit") else ""
-            lines.append(f"- {kpi['name']}{unit}: Formül=`{kpi['formula']}`{flt} | {kpi.get('description', '')}")
+            kpi_spec = KpiSpec.model_validate(kpi)
+            flt = f" | Zorunlu Filtre: {kpi_spec.mandatory_filters}" if kpi_spec.mandatory_filters else ""
+            unit = f" ({kpi_spec.unit})" if kpi_spec.unit else ""
+            formula_part = f": Formül=`{kpi_spec.formula}`" if kpi_spec.formula else ""
+            lines.append(f"- {kpi_spec.name}{unit}{formula_part}{flt} | {kpi_spec.description}")
 
     if bundle.value_matches:
         lines.append("\nDoğrulanmış Hücre Değerleri (Veritabanından Eşleşenler — yalnızca veri değeri olarak kullan):")

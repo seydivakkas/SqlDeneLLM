@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import streamlit as st
 
-from sqldene import veri_setleri as datasets, calisma_zamani as runtime
-from sqldene.veri_yukleme import yukleyici as loader
 from arayuz import sayfalar as pages, tema as theme
+from ui import cache as ui_cache
 
 
 def main() -> None:
@@ -41,17 +40,19 @@ def main() -> None:
                 st.session_state.active_dsn = dsn_input.strip()
                 st.session_state.pending_sql = None
                 st.session_state.pending_ctx = None
+                ui_cache.clear_ui_caches()
                 st.rerun()
             if bc2.button("Yerel", key="sidebar_dsn_reset", width="stretch"):
                 st.session_state.active_dsn = ""
                 st.session_state.pending_schema = "lab"
                 st.session_state.pending_sql = None
                 st.session_state.pending_ctx = None
+                ui_cache.clear_ui_caches()
                 st.rerun()
 
         active_dsn = st.session_state.get("active_dsn", "").strip() or None
-        ds_list = datasets.list_datasets(dsn=active_dsn)
-        schemas = [d["schema"] for d in ds_list] or loader.list_user_schemas(dsn=active_dsn)
+        ds_list = ui_cache.cached_datasets(dsn=active_dsn)
+        schemas = [d["schema"] for d in ds_list] or ui_cache.cached_user_schemas(dsn=active_dsn)
         ds_labels = {d["schema"]: d["display_name"] for d in ds_list}
         if st.session_state.active_schema not in schemas:
             if active_dsn:
@@ -65,7 +66,7 @@ def main() -> None:
             key="active_schema",
         )
 
-        models = runtime.list_ollama_models()
+        models = ui_cache.cached_ollama_models()
         if st.session_state.active_model not in models:
             models = [st.session_state.active_model] + models
         st.selectbox("Aktif LLM Modeli (Ollama)", models, key="active_model")
@@ -84,7 +85,7 @@ def main() -> None:
         conn_label = "Dış PostgreSQL" if active_dsn else "Yerel Docker PG"
         st.caption(f"Bağlantı: {conn_label}\nŞema: {st.session_state.active_schema}\nModel: {st.session_state.active_model}")
 
-    services = runtime.check_services(dsn=active_dsn)
+    services = ui_cache.cached_check_services(dsn=active_dsn)
     theme.topbar(st.session_state.page, services, active_model=st.session_state.active_model)
     pages.PAGES[st.session_state.page]()
 

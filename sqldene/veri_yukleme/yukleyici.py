@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import io
-import os
 import random
 import re
 import unicodedata
@@ -13,10 +12,7 @@ from typing import Any
 
 import pandas as pd
 
-DEFAULT_ADMIN_DSN = os.getenv(
-    "SQLDENE_ADMIN_DSN",
-    "postgresql://sqldene_admin:sqldene_dev_password@localhost:55432/sqldene",
-)
+from sqldene.yapilandirma import ConfigurationError, get_admin_dsn
 
 _ASCII_MAP = str.maketrans({
     "ç": "c",
@@ -185,7 +181,7 @@ def _detect_csv_delimiter(sample_text: str) -> str:
         dialect = csv.Sniffer().sniff("\n".join(lines[:5]), delimiters=";,\t|")
         if dialect.delimiter in {";", ",", "\t", "|"}:
             return dialect.delimiter
-    except Exception:
+    except (csv.Error, ValueError):
         pass
     counts = {sep: header.count(sep) for sep in (";", ",", "\t", "|")}
     best_sep = max(counts, key=lambda k: counts[k])
@@ -432,10 +428,11 @@ def detect_foreign_keys(
 
 def list_user_schemas(dsn: str | None = None) -> list[str]:
     """PostgreSQL'deki kullanıcı şemalarını (tablo içeren public dahil) listeler."""
+    target_dsn = get_admin_dsn(dsn)
     try:
         import psycopg
 
-        with psycopg.connect(dsn or DEFAULT_ADMIN_DSN, connect_timeout=2) as conn:
+        with psycopg.connect(target_dsn, connect_timeout=2) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -457,18 +454,19 @@ def list_user_schemas(dsn: str | None = None) -> list[str]:
                 )
                 found = [r[0] for r in cur.fetchall()]
                 return found or ["lab"]
-    except Exception:
+    except (psycopg.Error, OSError, ConfigurationError):
         return ["lab"]
 
 
 def check_schema_integrity(schema_name: str, dsn: str | None = None) -> dict[str, Any]:
     """Seçili PostgreSQL şemasındaki tüm PK benzersizliği ve FK referans bütünlüğünü canlı kontrol eder."""
     safe_schema = sanitize_identifier(schema_name, "lab")
+    target_dsn = get_admin_dsn(dsn)
     try:
         import psycopg
         from psycopg import sql as psql
 
-        with psycopg.connect(dsn or DEFAULT_ADMIN_DSN, connect_timeout=3) as conn:
+        with psycopg.connect(target_dsn, connect_timeout=3) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -591,7 +589,7 @@ def check_schema_integrity(schema_name: str, dsn: str | None = None) -> dict[str
             "all_valid": all_valid,
             "error": None,
         }
-    except Exception as exc:
+    except (psycopg.Error, OSError, ConfigurationError, ValueError) as exc:
         return {
             "schema": safe_schema,
             "tables": [],
@@ -629,7 +627,8 @@ def load_dataframes_to_postgres(
     applied_fks: list[dict[str, str]] = []
     failed_fks: list[dict[str, Any]] = []
 
-    with psycopg.connect(dsn or DEFAULT_ADMIN_DSN, connect_timeout=5) as conn:
+    target_dsn = get_admin_dsn(dsn)
+    with psycopg.connect(target_dsn, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(psql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(psql.Identifier(safe_schema)))
 
@@ -693,22 +692,21 @@ def load_dataframes_to_postgres(
 
                 if not df.empty:
                     cols_sql = psql.SQL(", ").join(psql.Identifier(c) for c in df.columns)
-                    placeholders = psql.SQL(", ").join(psql.Placeholder() for _ in df.columns)
-                    insert_stmt = psql.SQL("INSERT INTO {}.{} ({}) VALUES ({})").format(
+                    copy_stmt = psql.SQL("COPY {}.{} ({}) FROM STDIN").format(
                         psql.Identifier(safe_schema),
                         psql.Identifier(safe_table),
                         cols_sql,
-                        placeholders,
                     )
                     col_names = list(df.columns)
-                    rows = [
-                        tuple(
-                            _coerce_value_for_pg_type(v, col_types_map[col_names[idx]])
-                            for idx, v in enumerate(row)
-                        )
-                        for row in df.itertuples(index=False, name=None)
-                    ]
-                    cur.executemany(insert_stmt, rows)
+                    with conn.transaction():
+                        with cur.copy(copy_stmt) as copy:
+                            for row in df.itertuples(index=False, name=None):
+                                copy.write_row(
+                                    tuple(
+                                        _coerce_value_for_pg_type(v, col_types_map[col_names[idx]])
+                                        for idx, v in enumerate(row)
+                                    )
+                                )
 
                 summary_tables.append({
                     "table": safe_table,
@@ -744,7 +742,7 @@ def load_dataframes_to_postgres(
                             )
                         )
                     applied_fks.append(fk)
-                except Exception as exc:
+                except (psycopg.Error, ValueError, KeyError) as exc:
                     err_line = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
                     failed_fks.append({"fk": fk, "error": err_line})
 
@@ -765,14 +763,14 @@ def load_dataframes_to_postgres(
         from sqldene import veri_setleri as datasets
 
         datasets.register_dataset(safe_schema)
-    except Exception:
+    except (OSError, ValueError, KeyError):
         pass
 
     try:
         from sqldene import rag_motoru
 
         rag_motoru.invalidate_schema_cache(safe_schema)
-    except Exception:
+    except (OSError, ValueError, KeyError, RuntimeError):
         pass
 
     return {
@@ -832,7 +830,7 @@ def sync_demo_fixture_to_postgres(dsn: str | None = None) -> dict[str, int]:
     from kiyaslama import veri_ureticisi as data_factory
     from sqldene import calisma_zamani as runtime
 
-    target_dsn = dsn or DEFAULT_ADMIN_DSN
+    target_dsn = get_admin_dsn(dsn)
     data_factory.load(runtime.DEMO_FIXTURE, target_dsn)
     return {k: len(v) for k, v in runtime.DEMO_FIXTURE.items()}
 

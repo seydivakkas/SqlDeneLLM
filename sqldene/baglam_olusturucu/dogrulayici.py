@@ -41,7 +41,7 @@ def detect_conflicts(bundle: "ContextBundle") -> "ContextBundle":
             if len(stmts) == 1 and stmts[0] is not None and stmts[0].key in {"select", "union", "intersect", "except"}:
                 valid_examples.append(ex)
                 continue
-        except Exception:
+        except (sqlglot.errors.SqlglotError, ValueError, TypeError):
             pass
         conflicts.append({
             "type": "invalid_few_shot",

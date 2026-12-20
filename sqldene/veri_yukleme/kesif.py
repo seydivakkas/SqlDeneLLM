@@ -53,7 +53,7 @@ def discover_directory(directory: str | Path) -> list[dict[str, Any]]:
                 if data:
                     cols = [str(c or "") for c in data[0]]
                     rows = [list(r) for r in data[1:]]
-        except Exception:
+        except (OSError, ValueError, KeyError, RuntimeError):
             cols, rows = [], []
 
         found.append({

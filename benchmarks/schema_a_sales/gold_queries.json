@@ -1,0 +1,227 @@
+[
+  {
+    "id": "SA01",
+    "schema": "lab",
+    "category": "KPI",
+    "question": "İptal edilmemiş sipariş kalemlerinde ortalama satır net tutarını hesapla.",
+    "gold_sql": "SELECT ROUND(AVG(oi.net_amount), 2) AS ort_kalem_tutar FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id WHERE o.status <> 'cancelled';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C02",
+    "schema": "lab",
+    "category": "KPI / Dönem",
+    "question": "2026-11 döneminde tamamlanan siparişlerin toplam cirosu kaç TL?",
+    "gold_sql": "SELECT ROUND(SUM(oi.net_amount), 2) AS ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id WHERE o.status = 'completed' AND o.order_date >= DATE '2026-11-01' AND o.order_date < DATE '2026-12-01';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C04",
+    "schema": "lab",
+    "category": "KPI / Kâr",
+    "question": "Tamamlanan siparişlerde toplam brüt kâr kaç TL?",
+    "gold_sql": "SELECT ROUND(SUM(oi.net_amount - oi.quantity * p.unit_cost), 2) AS brut_kar FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.products p ON p.product_id = oi.product_id WHERE o.status = 'completed';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C05",
+    "schema": "lab",
+    "category": "Şehir / Ciro",
+    "question": "Trabzon şehrindeki tamamlanan siparişlerin toplam cirosu kaç TL?",
+    "gold_sql": "SELECT ROUND(SUM(oi.net_amount), 2) AS ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id WHERE o.status = 'completed' AND c.city = 'Trabzon';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C06",
+    "schema": "lab",
+    "category": "Şehir / Ciro",
+    "question": "Gaziantep şehrindeki tamamlanan siparişlerin toplam cirosu kaç TL?",
+    "gold_sql": "SELECT ROUND(SUM(oi.net_amount), 2) AS ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id WHERE o.status = 'completed' AND c.city = 'Gaziantep';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C07",
+    "schema": "lab",
+    "category": "Şehir / Ciro",
+    "question": "İstanbul şehrindeki tamamlanan siparişlerin toplam cirosu kaç TL?",
+    "gold_sql": "SELECT ROUND(SUM(oi.net_amount), 2) AS ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id WHERE o.status = 'completed' AND c.city = 'İstanbul';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C08",
+    "schema": "lab",
+    "category": "Şehir / Ciro",
+    "question": "Ankara şehrindeki tamamlanan siparişlerin toplam cirosu kaç TL?",
+    "gold_sql": "SELECT ROUND(SUM(oi.net_amount), 2) AS ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id WHERE o.status = 'completed' AND c.city = 'Ankara';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C09",
+    "schema": "lab",
+    "category": "Şehir / Ciro",
+    "question": "İzmir şehrindeki tamamlanan siparişlerin toplam cirosu kaç TL?",
+    "gold_sql": "SELECT ROUND(SUM(oi.net_amount), 2) AS ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id WHERE o.status = 'completed' AND c.city = 'İzmir';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C10",
+    "schema": "lab",
+    "category": "Şehir / Ciro",
+    "question": "Bursa şehrindeki tamamlanan siparişlerin toplam cirosu kaç TL?",
+    "gold_sql": "SELECT ROUND(SUM(oi.net_amount), 2) AS ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id WHERE o.status = 'completed' AND c.city = 'Bursa';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C11",
+    "schema": "lab",
+    "category": "Şehir / Ciro",
+    "question": "Samsun şehrindeki tamamlanan siparişlerin toplam cirosu kaç TL?",
+    "gold_sql": "SELECT ROUND(SUM(oi.net_amount), 2) AS ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id WHERE o.status = 'completed' AND c.city = 'Samsun';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C12",
+    "schema": "lab",
+    "category": "Şehir / Ciro",
+    "question": "Erzurum şehrindeki tamamlanan siparişlerin toplam cirosu kaç TL?",
+    "gold_sql": "SELECT ROUND(SUM(oi.net_amount), 2) AS ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id WHERE o.status = 'completed' AND c.city = 'Erzurum';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C29",
+    "schema": "lab",
+    "category": "GROUP BY / Şehir",
+    "question": "Şehirlere göre toplam ciroyu azalan sırada göster.",
+    "gold_sql": "SELECT c.city, ROUND(SUM(oi.net_amount), 2) AS ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id WHERE o.status = 'completed' GROUP BY c.city ORDER BY ciro DESC, c.city COLLATE \"C\";",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "C30",
+    "schema": "lab",
+    "category": "Top-N / Müşteri",
+    "question": "2026-11 döneminde en çok ciro yapan ilk 5 müşteriyi göster.",
+    "gold_sql": "SELECT c.customer_name, ROUND(SUM(oi.net_amount), 2) AS ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id WHERE o.status = 'completed' AND o.order_date >= DATE '2026-11-01' AND o.order_date < DATE '2026-12-01' GROUP BY c.customer_name ORDER BY ciro DESC, c.customer_name COLLATE \"C\" LIMIT 5;",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "C31",
+    "schema": "lab",
+    "category": "Top-N / Müşteri",
+    "question": "2026-04 döneminde en çok ciro yapan ilk 3 müşteriyi göster.",
+    "gold_sql": "SELECT c.customer_name, ROUND(SUM(oi.net_amount), 2) AS ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id WHERE o.status = 'completed' AND o.order_date >= DATE '2026-04-01' AND o.order_date < DATE '2026-05-01' GROUP BY c.customer_name ORDER BY ciro DESC, c.customer_name COLLATE \"C\" LIMIT 3;",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "SA32",
+    "schema": "lab",
+    "category": "Zaman Serisi",
+    "question": "Her ay için tamamlanan sipariş adedi ve satılan toplam ürün miktarını kronolojik sırala.",
+    "gold_sql": "SELECT TO_CHAR(o.order_date, 'YYYY-MM') AS ay, COUNT(DISTINCT o.order_id) AS siparis_adedi, SUM(oi.quantity) AS toplam_adet FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id WHERE o.status = 'completed' GROUP BY TO_CHAR(o.order_date, 'YYYY-MM') ORDER BY ay ASC;",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "C33",
+    "schema": "lab",
+    "category": "Brüt Kâr / Şehir",
+    "question": "Trabzon için toplam brüt kâr kaç TL?",
+    "gold_sql": "SELECT ROUND(SUM(oi.net_amount - oi.quantity * p.unit_cost), 2) AS brut_kar FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id JOIN lab.products p ON p.product_id = oi.product_id WHERE o.status = 'completed' AND c.city = 'Trabzon';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C34",
+    "schema": "lab",
+    "category": "Brüt Kâr / Şehir",
+    "question": "Gaziantep için toplam brüt kâr kaç TL?",
+    "gold_sql": "SELECT ROUND(SUM(oi.net_amount - oi.quantity * p.unit_cost), 2) AS brut_kar FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id JOIN lab.products p ON p.product_id = oi.product_id WHERE o.status = 'completed' AND c.city = 'Gaziantep';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C35",
+    "schema": "lab",
+    "category": "Brüt Kâr / Şehir",
+    "question": "İstanbul için toplam brüt kâr kaç TL?",
+    "gold_sql": "SELECT ROUND(SUM(oi.net_amount - oi.quantity * p.unit_cost), 2) AS brut_kar FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id JOIN lab.products p ON p.product_id = oi.product_id WHERE o.status = 'completed' AND c.city = 'İstanbul';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C36",
+    "schema": "lab",
+    "category": "Brüt Kâr / Şehir",
+    "question": "Ankara için toplam brüt kâr kaç TL?",
+    "gold_sql": "SELECT ROUND(SUM(oi.net_amount - oi.quantity * p.unit_cost), 2) AS brut_kar FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id JOIN lab.products p ON p.product_id = oi.product_id WHERE o.status = 'completed' AND c.city = 'Ankara';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C37",
+    "schema": "lab",
+    "category": "HAVING",
+    "question": "Trabzon şehrinde 10 adetten fazla satılan ürünleri adet sırasıyla listele.",
+    "gold_sql": "SELECT p.product_name, SUM(oi.quantity) AS adet FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id JOIN lab.products p ON p.product_id = oi.product_id WHERE o.status = 'completed' AND c.city = 'Trabzon' GROUP BY p.product_name HAVING SUM(oi.quantity) > 10 ORDER BY adet DESC, p.product_name COLLATE \"C\";",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "C38",
+    "schema": "lab",
+    "category": "Window / Sıralama",
+    "question": "Laptop ürününde şehirleri ciroya göre sırala ve sıra numarası ver.",
+    "gold_sql": "WITH totals AS (SELECT c.city, ROUND(SUM(oi.net_amount), 2) AS ciro FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id JOIN lab.customers c ON c.customer_id = o.customer_id JOIN lab.products p ON p.product_id = oi.product_id WHERE o.status = 'completed' AND p.product_name = 'Laptop' GROUP BY c.city) SELECT city, ciro, ROW_NUMBER() OVER (ORDER BY ciro DESC, city COLLATE \"C\") AS sira FROM totals ORDER BY sira;",
+    "ordered": true,
+    "expect_clarification": false
+  },
+  {
+    "id": "C39",
+    "schema": "lab",
+    "category": "Durum / Sayım",
+    "question": "İptal edilen ve iade edilen siparişlerin toplam sayısı kaçtır?",
+    "gold_sql": "SELECT COUNT(*) AS iptal_iade_sayisi FROM lab.orders o WHERE o.status IN ('cancelled', 'returned');",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "C40",
+    "schema": "lab",
+    "category": "Ortalama",
+    "question": "Tamamlanan siparişlerde kalem başına ortalama net tutar kaç TL?",
+    "gold_sql": "SELECT ROUND(AVG(oi.net_amount), 2) AS ortalama FROM lab.order_items oi JOIN lab.orders o ON o.order_id = oi.order_id WHERE o.status = 'completed';",
+    "ordered": false,
+    "expect_clarification": false
+  },
+  {
+    "id": "SA_AMB01",
+    "schema": "lab",
+    "category": "ambiguity",
+    "question": "En iyi müşteriler kimler?",
+    "gold_sql": "",
+    "ordered": false,
+    "expect_clarification": true
+  },
+  {
+    "id": "SA_AMB02",
+    "schema": "lab",
+    "category": "ambiguity",
+    "question": "Satış performansı nasıl?",
+    "gold_sql": "",
+    "ordered": false,
+    "expect_clarification": true
+  }
+]

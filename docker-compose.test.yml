@@ -1,0 +1,18 @@
+services:
+  postgres_test:
+    image: pgvector/pgvector:pg16
+    container_name: sqldene_postgres_test
+    environment:
+      POSTGRES_DB: sqldene_test
+      POSTGRES_USER: sqldene_admin
+      POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD:-sqldene_test_pass}
+    ports:
+      - "55433:5432"
+    volumes:
+      - ./veritabani/baslangic.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./veritabani/migrations/001_pgvector_retrieval.sql:/docker-entrypoint-initdb.d/02_pgvector.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sqldene_admin -d sqldene_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 15

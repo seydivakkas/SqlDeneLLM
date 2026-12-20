@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from sqldene.yapilandirma import is_experimental_memo_enabled
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT_DIR / "models"
 OUTPUTS_DIR = ROOT_DIR / "outputs"
@@ -61,20 +63,24 @@ def memory_status(schema_name: str = "lab") -> dict[str, Any]:
             report_digest = payload.get("adapter_digest")
             qa_accuracy = payload.get("accuracy")
             report_matches = bool(digest and report_digest and digest == report_digest)
-        except Exception:
+        except (OSError, ValueError, KeyError, TypeError):
             report_matches = False
 
+    enabled = is_experimental_memo_enabled()
     base_ok = base_dir.exists()
-    adapter_ok = adapter_dir.exists() and digest is not None
+    adapter_ok = enabled and adapter_dir.exists() and digest is not None
     requirements_checklist = [
+        {"Gereksinim": "ENABLE_EXPERIMENTAL_MEMO=true ortam değişkeni", "Hazır": enabled},
         {"Gereksinim": "Yerel HuggingFace Temel Modeli (models/qwen3.5-4b-hf)", "Hazır": base_ok},
         {"Gereksinim": "Veri Setine Özel İş Kuralları & Reflection QA (300/60/100)", "Hazır": train_file.exists()},
-        {"Gereksinim": f"Şemaya Özel LoRA Adapter ({adapter_dir.relative_to(ROOT_DIR)})", "Hazır": adapter_ok},
+        {"Gereksinim": f"Şemaya Özel LoRA Adapter ({adapter_dir.relative_to(ROOT_DIR)})", "Hazır": adapter_dir.exists() and digest is not None},
         {"Gereksinim": "PyTorch + PEFT Kütüphanesi (CPU veya NVIDIA CUDA GPU)", "Hazır": True},
     ]
 
     return {
         "schema": schema_name,
+        "enabled": enabled,
+        "experimental": True,
         "base_model_ready": base_ok,
         "adapter_dir": str(adapter_dir),
         "adapter_ready": adapter_ok,
@@ -85,7 +91,7 @@ def memory_status(schema_name: str = "lab") -> dict[str, Any]:
         "qa_report_ready": qa_report.exists(),
         "qa_report_matches_adapter": report_matches,
         "qa_accuracy": qa_accuracy,
-        "fallback_mode": "Aktif (MeMo Adapter)" if adapter_ok else "RAG + Aktif LLM (MeMo isteğe bağlı)",
+        "fallback_mode": "Aktif (Deneysel MeMo Adapter)" if adapter_ok else "Devre Dışı · Deterministik İş Kuralları + RAG",
         "requirements_checklist": requirements_checklist,
     }
 

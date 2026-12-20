@@ -1,6 +1,6 @@
 """Tam protokol testleri: 40 Gold SQL, 12 Türkçe varyant ve Q001–Q100 senaryo paketi."""
 
-from kiyaslama import senaryolar_40 as cases, dayaniklilik as robustness, senaryolar_100 as scenarios_100
+from kiyaslama import dayaniklilik as robustness, senaryolar_100 as scenarios_100
 from sqldene import calisma_zamani as runtime
 
 

@@ -19,7 +19,7 @@ def sql_sablon_parmak_izi(sql: str) -> str:
         return ""
     try:
         tree = sqlglot.parse_one(raw, read="postgres")
-    except Exception:
+    except (sqlglot.errors.SqlglotError, ValueError):
         norm = re.sub(r"'[^']*'", "'?'", raw)
         norm = re.sub(r"\b\d+(?:\.\d+)?\b", "?", norm)
         return "RAW:" + hashlib.sha256(" ".join(norm.lower().split()).encode("utf-8")).hexdigest()[:12]
@@ -39,7 +39,7 @@ def sql_sablon_parmak_izi(sql: str) -> str:
 def _sql_exact_norm(sql: str) -> str:
     try:
         return " ".join(sqlglot.parse_one(str(sql or ""), read="postgres").sql(dialect="postgres").lower().split())
-    except Exception:
+    except (sqlglot.errors.SqlglotError, ValueError):
         return " ".join(str(sql or "").lower().split())
 
 
